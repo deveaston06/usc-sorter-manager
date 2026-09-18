@@ -85,8 +85,8 @@ app_license = "mit"
 # Installation
 # ------------
 
-# before_install = "usc_sorter_manager.install.before_install"
-# after_install = "usc_sorter_manager.install.after_install"
+before_install = "usc_sorter_manager.setup.before_install"
+after_install = "usc_sorter_manager.setup.after_install"
 
 # Uninstallation
 # ------------
@@ -261,4 +261,3 @@ app_license = "mit"
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
-
