@@ -27,10 +27,14 @@ def create_variants_demo():
 
 	args = {
 		"template": template_code,
-		"variant_attributes": [{"attribute": "Work In Progress Stage", "values": ["1", "2", "3"]}],
+		"variant_attributes": [{"attribute": "Work In Progress Stage", "values": ["1.0", "2.0", "3.0"]}],
 	}
-	enqueue_multiple_variant_creation(template_code, args)
-	return _("Variants USC-CON-WIP-1, 2, and 3 queued for creation.")
+	try:
+		enqueue_multiple_variant_creation(template_code, args)
+		return _("Successfully queued variant creation for USC-CON-WIP.")
+	except Exception as e:
+		frappe.log_error(title="Variant Creation Failed", message=frappe.get_traceback())
+		raise e
 
 
 @frappe.whitelist()

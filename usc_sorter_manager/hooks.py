@@ -85,14 +85,14 @@ app_license = "mit"
 # Installation
 # ------------
 
-before_install = "usc_sorter_manager.setup.before_install"
+# before_install = "usc_sorter_manager.setup.before_install"
 after_install = "usc_sorter_manager.setup.after_install"
 
 # Uninstallation
 # ------------
 
-# before_uninstall = "usc_sorter_manager.uninstall.before_uninstall"
-# after_uninstall = "usc_sorter_manager.uninstall.after_uninstall"
+before_uninstall = "usc_sorter_manager.setup.before_uninstall"
+# after_uninstall = "usc_sorter_manager.setup.after_uninstall"
 
 # Integration Setup
 # ------------------
