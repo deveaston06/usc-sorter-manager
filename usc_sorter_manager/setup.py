@@ -25,15 +25,22 @@ def after_migrate():
 
 def before_uninstall():
 	"""Removes what setup created. Deleting the doctypes deletes their data."""
+	if frappe.db.exists("Workspace Sidebar", MODULE):
+		frappe.delete_doc("Workspace Sidebar", MODULE, ignore_permissions=True, force=True)
 	if frappe.db.exists("Workspace", WORKSPACE):
 		frappe.delete_doc("Workspace", WORKSPACE, ignore_permissions=True, force=True)
+	if frappe.db.exists("Page", "usc-dashboard"):
+		frappe.delete_doc("Page", "usc-dashboard", ignore_permissions=True, force=True)
 	for name in ("USC Container", "USC Sorter Host"):  # container first, it links to host
 		if frappe.db.exists("DocType", name):
 			frappe.delete_doc("DocType", name, ignore_permissions=True, force=True)
+	if frappe.db.exists("Module Def", MODULE):
+		frappe.delete_doc("Module Def", MODULE, ignore_permissions=True, force=True)
 
 
 def run_all():
 	"""Single entry point, also called by the dashboard's 'Run Setup' button."""
+	fix_module_def_app()
 	create_wip_stage_attribute()
 	create_workstation_type()
 	create_doctypes()
@@ -173,3 +180,8 @@ def create_workspace_sidebar():
 			],
 		}
 	).insert(ignore_permissions=True)
+
+
+def fix_module_def_app():
+	if frappe.db.exists("Module Def", MODULE):
+		frappe.db.set_value("Module Def", MODULE, "app_name", "erpnext")
