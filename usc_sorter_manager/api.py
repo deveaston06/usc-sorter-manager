@@ -1,11 +1,14 @@
 import frappe
 from frappe import _
 
+from usc_sorter_manager.setup import create_wip_stage_attribute
+
 
 @frappe.whitelist()
 def create_variants_demo():
 	"""Button 1: Create template item USC-CON-WIP and generate variants."""
 	template_code = "USC-CON-WIP"
+	create_wip_stage_attribute()
 
 	# 1. Create Template Item if missing
 	if not frappe.db.exists("Item", template_code):
@@ -17,21 +20,27 @@ def create_variants_demo():
 				"item_group": "Sub Assemblies",
 				"has_variants": 1,
 				"variant_based_on": "Item Attribute",
-				"attributes": [{"attribute": "Work In Progress Stage"}],
+				"attributes": [
+					{
+						"attribute": "Work In Progress Stage",
+						"numeric_values": 1,
+						"from_range": 1.0,
+						"to_range": 99.0,
+						"increment": 1.0,
+					}
+				],
 			}
 		)
 		template.insert(ignore_permissions=True)
+		frappe.db.commit()
 
 	# 2. Trigger Enqueue Variant Creation (similar to log trace)
 	from erpnext.controllers.item_variant import enqueue_multiple_variant_creation
 
-	args = {
-		"template": template_code,
-		"variant_attributes": [{"attribute": "Work In Progress Stage", "values": ["1.0", "2.0", "3.0"]}],
-	}
+	args = {"Work In Progress Stage": ["1", "2", "3"]}
 	try:
-		enqueue_multiple_variant_creation(template_code, args)
-		return _("Successfully queued variant creation for USC-CON-WIP.")
+		count = enqueue_multiple_variant_creation(template_code, args)
+		return _("Variant creation finished: {0}").format(count)
 	except Exception as e:
 		frappe.log_error(title="Variant Creation Failed", message=frappe.get_traceback())
 		raise e
@@ -76,3 +85,11 @@ def create_boms_demo():
 		created_boms.append(bom.name)
 
 	return _("Created BOMs: {0}").format(", ".join(created_boms) if created_boms else "None (already exist)")
+
+
+def validate_host_workstation_type(doc, method=None):
+	wtype = frappe.db.get_value("Workstation", doc.workstation, "workstation_type")
+	if wtype != "USC Sorter Host":
+		frappe.throw(
+			_("Workstation {0} must have Workstation Type 'USC Sorter Host'").format(doc.workstation)
+		)

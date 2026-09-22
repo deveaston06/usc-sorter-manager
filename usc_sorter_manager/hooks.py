@@ -14,10 +14,9 @@ app_license = "mit"
 # add_to_apps_screen = [
 # 	{
 # 		"name": "usc_sorter_manager",
-# 		"logo": "/assets/usc_sorter_manager/logo.png",
+# 		"logo": "/assets/usc_sorter_manager/usc-logo.png",
 # 		"title": "USC Sorter Manager",
-# 		"route": "/usc_sorter_manager",
-# 		"has_permission": "usc_sorter_manager.api.permission.has_app_permission"
+# 		"route": "/desk/usc_sorter_manager",
 # 	}
 # ]
 
@@ -43,7 +42,7 @@ app_license = "mit"
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-# doctype_js = {"doctype" : "public/js/doctype.js"}
+doctype_js = {"USC Sorter Host": "public/js/usc_sorter_host.js"}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -93,6 +92,11 @@ after_install = "usc_sorter_manager.setup.after_install"
 
 before_uninstall = "usc_sorter_manager.setup.before_uninstall"
 # after_uninstall = "usc_sorter_manager.setup.after_uninstall"
+
+# Migrate
+# ------------
+
+after_migrate = "usc_sorter_manager.setup.after_migrate"
 
 # Integration Setup
 # ------------------
@@ -144,13 +148,11 @@ before_uninstall = "usc_sorter_manager.setup.before_uninstall"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	"USC Sorter Host": {
+		"validate": "usc_sorter_manager.api.validate_host_workstation_type",
+	}
+}
 
 # Scheduled Tasks
 # ---------------
