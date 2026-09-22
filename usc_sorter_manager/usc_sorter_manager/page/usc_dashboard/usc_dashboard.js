@@ -71,11 +71,9 @@ frappe.pages["usc-dashboard"].on_page_load = function (wrapper) {
 			)
 			.join("");
 		$(el).html(html);
-		$(el)
-			.find(".usc-row")
-			.on("click", function () {
-				frappe.set_route(route_field, $(this).data("name"));
-			});
+		$(el).find(".usc-row").on("click", function () {
+			frappe.set_route(route_field, doctype, $(this).data("name"));
+		});
 	}
 
 	function refresh() {
