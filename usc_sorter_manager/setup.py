@@ -103,6 +103,8 @@ def create_workspace():
 	try:
 		shortcuts = [
 			{"label": "USC Dashboard", "type": "Page", "link_to": "usc-dashboard", "color": "Blue"},
+			{"label": "LED RPC Testing", "type": "Page", "link_to": "led-rpc-test", "color": "Blue"},
+			{"label": "USC Device Claim", "type": "Page", "link_to": "device-claim", "color": "Blue"},
 			{
 				"label": "USC Sorter Hosts",
 				"type": "DocType",
@@ -165,6 +167,8 @@ def create_workspace_sidebar():
 			"public": 1,
 			"items": [
 				{"type": "Link", "label": "USC Dashboard", "link_type": "Page", "link_to": "usc-dashboard"},
+                {"label": "LED RPC Testing", "type": "Page", "link_to": "led-rpc-test", "color": "Blue"},
+                {"label": "USC Device Claim", "type": "Page", "link_to": "device-claim", "color": "Blue"},
 				{
 					"type": "Link",
 					"label": "USC Sorter Hosts",

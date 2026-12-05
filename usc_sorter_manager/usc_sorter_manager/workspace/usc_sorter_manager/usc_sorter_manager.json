@@ -32,6 +32,18 @@
    "type": "Page"
   },
   {
+   "color": "Blue",
+   "label": "USC Device Claim",
+   "link_to": "device-claim",
+   "type": "Page"
+  },
+  {
+   "color": "Blue",
+   "label": "LED RPC Testing",
+   "link_to": "led-rpc-test",
+   "type": "Page"
+  },
+  {
    "color": "Grey",
    "label": "USC Sorter Hosts",
    "link_to": "USC Sorter Host",
