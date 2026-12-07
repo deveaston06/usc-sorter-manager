@@ -6,6 +6,30 @@ from usc_sorter_manager.setup import create_wip_stage_attribute
 
 TB_CLOUD_URL = "https://eu.thingsboard.cloud"
 
+def get_sorter_settings():
+    doc = frappe.get_single("USC Sorter Settings")
+    tb_url = (doc.thingsboard_url or "https://eu.thingsboard.cloud").strip().rstrip("/")
+    api_key = doc.get_password("api_key", raise_exception=False)
+    owner_email = (doc.owner_email or "").strip()
+
+    if not api_key:
+        frappe.throw(_("Please configure the ThingsBoard API Key in USC Sorter Settings."))
+
+    return {
+        "tb_url": tb_url,
+        "api_key": api_key.strip(),
+        "owner_email": owner_email,
+    }
+
+def _tb_client_config(tb_url=None):
+    cfg = get_sorter_settings()
+    base_url = (tb_url or cfg["tb_url"]).strip().rstrip("/")
+    headers = {
+        "Content-Type": "application/json",
+        "X-Authorization": f"ApiKey {cfg['api_key']}",
+    }
+    return base_url, headers
+
 @frappe.whitelist()
 def create_variants_demo():
 	"""Button 1: Create template item USC-CON-WIP and generate variants."""
@@ -118,7 +142,7 @@ def test_set_led(device_id, drawer, tiny, color):
     if color_str not in ("green", "red", "blue"):
         frappe.throw(_("Color must be one of: green, red, blue."))
 
-    headers = _tb_headers()
+    base_url, headers = _tb_client_config()
     payload = {
         "method": "setLed",
         "params": {
@@ -129,7 +153,7 @@ def test_set_led(device_id, drawer, tiny, color):
         "timeout": 5000,
     }
 
-    url = f"{TB_CLOUD_URL}/api/plugins/rpc/twoway/{device_id}"
+    url = f"{base_url}/api/plugins/rpc/twoway/{device_id}"
 
     try:
         res = requests.post(url, json=payload, headers=headers, timeout=10)
@@ -152,7 +176,7 @@ def claim_device_with_code(device_name, secret_code, customer=None):
     if not device_name or not secret_code:
         frappe.throw(_("Device name and secret code are required."))
 
-    headers = _tb_headers()
+    base_url, headers = _tb_client_config()
     payload = {
         "deviceName": device_name,
         "claimData": {
@@ -162,7 +186,7 @@ def claim_device_with_code(device_name, secret_code, customer=None):
 
     try:
         res = requests.post(
-            f"{TB_CLOUD_URL}/api/customer/device/claim",
+            f"{base_url}/api/customer/device/claim",
             json=payload,
             headers=headers,
             timeout=10,
@@ -203,3 +227,44 @@ def claim_device_with_code(device_name, secret_code, customer=None):
         "device_id": tb_device_id,
         "message": _("Device {0} claimed successfully.").format(device_name),
     }
+
+@frappe.whitelist()
+def test_tb_settings(tb_url=None):
+    base_url, headers = _tb_client_config(tb_url=tb_url)
+
+    res = requests.get(
+        f"{base_url}/api/auth/user",
+        headers=headers,
+        timeout=10,
+    )
+    if res.status_code != 200:
+        frappe.throw(
+            _("ThingsBoard authentication failed ({0}): {1}").format(res.status_code, res.text)
+        )
+
+    user_info = res.json()
+    return {
+        "ok": True,
+        "detail": _("Authenticated as {0} (authority: {1})").format(
+            user_info.get("email") or "API Key User",
+            user_info.get("authority") or "Unknown",
+        ),
+    }
+
+@frappe.whitelist()
+def sync_tb_attributes():
+	payload = frappe.request.get_json(silent=True) or frappe.form_dict
+	tb_device_id = payload.get("tb_device_id")
+	device_name = payload.get("device_name")
+	attributes = payload.get("attributes")
+
+	if isinstance(attributes, str):
+		attributes = frappe.parse_json(attributes)
+
+	if not isinstance(attributes, dict):
+		frappe.throw(_("Invalid attributes payload."))
+
+	frappe.logger("usc_sorter").info(
+		f"TB attrs for {device_name or tb_device_id}: {attributes}"
+	)
+	return {"status": "ok", "received_keys": list(attributes.keys())}

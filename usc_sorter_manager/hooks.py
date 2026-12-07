@@ -42,7 +42,7 @@ app_license = "mit"
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-doctype_js = {"USC Sorter Host": "public/js/usc_sorter_host.js"}
+doctype_js = {"USC Sorter Settings": "public/js/usc_sorter_settings.js"}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -148,11 +148,12 @@ after_migrate = "usc_sorter_manager.setup.after_migrate"
 # ---------------
 # Hook on document methods and events
 
-doc_events = {
-	"USC Sorter Host": {
-		"validate": "usc_sorter_manager.api.validate_host_workstation_type",
-	}
-}
+# doc_events = {
+# 	"USC Sorter Settings": {
+# 		"refresh": "usc_sorter_manager.api.test_tb_settings",
+# 	}
+# }
+# commented due to it only for CRUD Events
 
 # Scheduled Tasks
 # ---------------

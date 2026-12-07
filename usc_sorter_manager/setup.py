@@ -1,14 +1,18 @@
 # apps/usc_sorter_manager/usc_sorter_manager/setup.py
 import json
+import time
 
 import frappe
+from frappe.permissions import add_permission, update_permission_property
+from frappe.utils.password import get_decrypted_password
 
-from usc_sorter_manager.doctype_defs import DOCTYPES, MODULE
+from usc_sorter_manager.doctype_defs import DOCTYPES, MODULE, NAV_ITEMS, PAGES
 
 WORKSPACE = "USC Sorter Manager"
 WORKSPACE_ICON = "boxes"  # change to e.g. "tool" if you prefer another look
 HOST_WORKSTATION_TYPE = "USC Sorter Host"
-
+INGEST_USER_EMAIL = "tb-ingest@sorter.local"
+INGEST_ROLE_NAME = "USC Sorter Ingest"
 
 # ---------------------------------------------------------------------------
 # Hooks
@@ -25,13 +29,17 @@ def after_migrate():
 
 def before_uninstall():
 	"""Removes what setup created. Deleting the doctypes deletes their data."""
+	cleanup_tb_ingest_user()
+
 	if frappe.db.exists("Workspace Sidebar", MODULE):
 		frappe.delete_doc("Workspace Sidebar", MODULE, ignore_permissions=True, force=True)
 	if frappe.db.exists("Workspace", WORKSPACE):
 		frappe.delete_doc("Workspace", WORKSPACE, ignore_permissions=True, force=True)
-	if frappe.db.exists("Page", "usc-dashboard"):
-		frappe.delete_doc("Page", "usc-dashboard", ignore_permissions=True, force=True)
-	for name in ("USC Container", "USC Sorter Host"):  # container first, it links to host
+	for spec in PAGES:
+		page_name = spec["name"]
+		if frappe.db.exists("Page", page_name):
+			frappe.delete_doc("Page", page_name, ignore_permissions=True, force=True)
+	for name in reversed(DOCTYPES):  # container first, it links to host
 		if frappe.db.exists("DocType", name):
 			frappe.delete_doc("DocType", name, ignore_permissions=True, force=True)
 	if frappe.db.exists("Module Def", MODULE):
@@ -44,8 +52,8 @@ def run_all():
 	create_wip_stage_attribute()
 	create_workstation_type()
 	create_doctypes()
-	create_workspace()
-	create_workspace_sidebar()
+	create_workspace_and_sidebar()
+	create_tb_ingest_user()
 	frappe.clear_cache()
 
 
@@ -95,31 +103,36 @@ def create_doctypes():
 		if missing:
 			doc.save(ignore_permissions=True)
 
+def create_workspace_and_sidebar():
+	"""Creates or refreshes both the Workspace and Workspace Sidebar from NAV_ITEMS."""
+	sidebar_items = [
+		{
+			"type": "Link",
+			"label": item["label"],
+			"link_type": item["target_type"],
+			"link_to": item["link_to"],
+		}
+		for item in NAV_ITEMS
+	]
 
-def create_workspace():
-	"""Creates a public Workspace. On Frappe v16 the desktop screen shows an icon per public workspace."""
+	if frappe.db.exists("Workspace Sidebar", MODULE):
+		frappe.delete_doc("Workspace Sidebar", MODULE, ignore_permissions=True, force=True)
+
+	frappe.get_doc(
+		{
+			"doctype": "Workspace Sidebar",
+			"title": MODULE,
+			"module": MODULE,
+			"public": 1,
+			"items": sidebar_items,
+		}
+	).insert(ignore_permissions=True)
+
 	if frappe.db.exists("Workspace", WORKSPACE):
-		return
+		frappe.delete_doc("Workspace", WORKSPACE, ignore_permissions=True, force=True)
+
 	try:
-		shortcuts = [
-			{"label": "USC Dashboard", "type": "Page", "link_to": "usc-dashboard", "color": "Blue"},
-			{"label": "LED RPC Testing", "type": "Page", "link_to": "led-rpc-test", "color": "Blue"},
-			{"label": "USC Device Claim", "type": "Page", "link_to": "device-claim", "color": "Blue"},
-			{
-				"label": "USC Sorter Hosts",
-				"type": "DocType",
-				"link_to": "USC Sorter Host",
-				"doc_view": "List",
-				"color": "Grey",
-			},
-			{
-				"label": "USC Containers",
-				"type": "DocType",
-				"link_to": "USC Container",
-				"doc_view": "List",
-				"color": "Grey",
-			},
-		]
+		shortcuts = []
 		content = [
 			{
 				"id": "usc_header",
@@ -127,12 +140,23 @@ def create_workspace():
 				"data": {"text": '<span class="h4"><b>USC Sorter Manager</b></span>', "col": 12},
 			}
 		]
-		for i, shortcut in enumerate(shortcuts):
+
+		for idx, item in enumerate(NAV_ITEMS):
+			shortcut = {
+				"label": item["label"],
+				"type": item["target_type"],
+				"link_to": item["link_to"],
+				"color": item.get("color", "Grey"),
+			}
+			if item["target_type"] == "DocType" and item.get("doc_view"):
+				shortcut["doc_view"] = item["doc_view"]
+			shortcuts.append(shortcut)
+
 			content.append(
 				{
-					"id": f"usc_sc_{i}",
+					"id": f"usc_sc_{idx}",
 					"type": "shortcut",
-					"data": {"shortcut_name": shortcut["label"], "col": 4},
+					"data": {"shortcut_name": item["label"], "col": 4},
 				}
 			)
 
@@ -152,40 +176,114 @@ def create_workspace():
 			}
 		).insert(ignore_permissions=True)
 	except Exception:
-		# The icon is cosmetic, so never let it break install or migrate.
 		frappe.log_error(title="USC workspace creation failed", message=frappe.get_traceback())
-
-
-def create_workspace_sidebar():
-	if frappe.db.exists("Workspace Sidebar", MODULE):
-		return
-	frappe.get_doc(
-		{
-			"doctype": "Workspace Sidebar",
-			"title": MODULE,
-			"module": MODULE,
-			"public": 1,
-			"items": [
-				{"type": "Link", "label": "USC Dashboard", "link_type": "Page", "link_to": "usc-dashboard"},
-                {"label": "LED RPC Testing", "type": "Page", "link_to": "led-rpc-test", "color": "Blue"},
-                {"label": "USC Device Claim", "type": "Page", "link_to": "device-claim", "color": "Blue"},
-				{
-					"type": "Link",
-					"label": "USC Sorter Hosts",
-					"link_type": "DocType",
-					"link_to": "USC Sorter Host",
-				},
-				{
-					"type": "Link",
-					"label": "USC Containers",
-					"link_type": "DocType",
-					"link_to": "USC Container",
-				},
-			],
-		}
-	).insert(ignore_permissions=True)
 
 
 def fix_module_def_app():
 	if frappe.db.exists("Module Def", MODULE):
 		frappe.db.set_value("Module Def", MODULE, "app_name", "erpnext")
+
+
+def create_tb_ingest_user():
+	if not frappe.db.exists("Role", INGEST_ROLE_NAME):
+		frappe.get_doc({"doctype": "Role", "role_name": INGEST_ROLE_NAME}).insert(ignore_permissions=True)
+
+	if not frappe.db.exists("User", INGEST_USER_EMAIL):
+		user = frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": INGEST_USER_EMAIL,
+				"first_name": "ThingsBoard",
+				"last_name": "Ingest",
+				"enabled": 1,
+				"user_type": "System User",
+				"send_welcome_email": 0,
+				"roles": [{"role": INGEST_ROLE_NAME}],
+			}
+		)
+		user.insert(ignore_permissions=True)
+	else:
+		user = frappe.get_doc("User", INGEST_USER_EMAIL)
+		if not any(r.role == INGEST_ROLE_NAME for r in user.roles):
+			user.append("roles", {"role": INGEST_ROLE_NAME})
+			user.save(ignore_permissions=True)
+
+	dirty = False
+	if not user.api_key:
+		user.api_key = frappe.generate_hash(length=15)
+		dirty = True
+	if not get_decrypted_password("User", INGEST_USER_EMAIL, "api_secret", raise_exception=False):
+		api_secret = frappe.generate_hash(length=15)
+		user.api_secret = api_secret
+		dirty = True
+	else:
+		api_secret = get_decrypted_password("User", INGEST_USER_EMAIL, "api_secret")
+
+	if dirty:
+		user.save(ignore_permissions=True)
+
+	target_doctype = "USC Container"
+
+	# Ensure the role has a base permission row on "USC Container"
+	add_permission(target_doctype, INGEST_ROLE_NAME, permlevel=0)
+
+	# Explicitly set only read & write; disable create/delete/submit/etc.
+	flags = {
+		"read": 1,
+		"write": 1,
+		"create": 0,
+		"delete": 0,
+		"submit": 0,
+		"cancel": 0,
+		"amend": 0,
+		"report": 0,
+		"export": 0,
+		"import": 0,
+		"share": 0,
+		"print": 0,
+		"email": 0,
+	}
+
+	for prop, val in flags.items():
+		update_permission_property(target_doctype, INGEST_ROLE_NAME, 0, prop, val)
+
+	frappe.clear_cache(doctype=target_doctype)
+
+	if not user.api_key or not api_secret:
+		frappe.throw("API Key or API Secret is missing.")
+
+	frappe.db.set_single_value(
+		"USC Sorter Settings",
+		{
+			"erpnext_api_key": user.api_key,
+			"erpnext_api_secret": api_secret,
+		},
+	)
+
+	frappe.db.commit()
+
+def cleanup_tb_ingest_user():
+	"""Removes the ingest user, its role, and any permission entries for that role."""
+	# 1. Remove the dedicated ingest user first so active API keys/sessions are revoked
+	if frappe.db.exists("User", INGEST_USER_EMAIL):
+		for attempt in range(3):
+			try:
+				frappe.delete_doc(
+					"User", INGEST_USER_EMAIL, ignore_permissions=True, force=True
+				)
+				frappe.db.commit()
+				break
+			except frappe.QueryDeadlockError:
+				frappe.db.rollback()
+				if attempt == 2:
+					raise
+				time.sleep(0.2 * (attempt + 1))
+
+	# 2. Clean up any remaining DocPerm / Custom DocPerm rows for the role before deleting it
+	if frappe.db.exists("Role", INGEST_ROLE_NAME):
+		frappe.db.delete("DocPerm", {"role": INGEST_ROLE_NAME})
+		if frappe.db.exists("DocType", "Custom DocPerm"):
+			frappe.db.delete("Custom DocPerm", {"role": INGEST_ROLE_NAME})
+		frappe.delete_doc("Role", INGEST_ROLE_NAME, ignore_permissions=True, force=True)
+
+	frappe.clear_cache()

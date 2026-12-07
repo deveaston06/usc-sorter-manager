@@ -203,5 +203,109 @@ USC_CONTAINER = {
 	"permissions": _perms(),
 }
 
+USC_SORTER_SETTINGS = {
+	"name": "USC Sorter Settings",
+	"module": MODULE,
+	"custom": 1,
+	"issingle": 1,
+	"fields": [
+		{
+			"fieldname": "thingsboard_url",
+			"label": "ThingsBoard URL",
+			"fieldtype": "Data",
+			"default": "https://eu.thingsboard.cloud",
+			"reqd": 1,
+		},
+		{
+			"fieldname": "owner_email",
+			"label": "Owner Email",
+			"fieldtype": "Data",
+		},
+		{
+			"fieldname": "api_key",
+			"label": "API Key",
+			"fieldtype": "Password",
+			"reqd": 1,
+			"descripton": "Insert your Thingsboard ",
+		},
+		{
+			"fieldname": "erpnext_api_key",
+			"label": "ERPNext API Key",
+			"fieldtype": "Data",
+			"read_only": 1,
+			"description": "Read-only generated API Key for USC Sorter Ingest. Copy and paste this into ThingsBoard Secret Storage, naming it \"ERPNext_API_Key\".",
+		},
+		{
+			"fieldname": "erpnext_api_secret",
+			"label": "ERPNext API Secret",
+			"fieldtype": "Data",
+			"read_only": 1,
+			"description": "Read-only generated API Secret for USC Sorter Ingest. Copy and paste this into ThingsBoard Secret Storage, naming it \"ERPNext_API_Secret\".",
+		},
+	],
+	"permissions": [
+		{
+			"role": "System Manager",
+			"read": 1,
+			"write": 1,
+			"create": 1,
+			"delete": 1,
+		}
+	],
+}
+
 # Order matters: USC Container links to USC Sorter Host.
-DOCTYPES = [USC_SORTER_HOST, USC_CONTAINER]
+DOCTYPES = [USC_SORTER_SETTINGS, USC_SORTER_HOST, USC_CONTAINER]
+
+PAGES = [
+	{
+		"name": "usc-dashboard",
+		"page_name": "usc-dashboard",
+		"title": "USC Sorter Dashboard",
+		"module": MODULE,
+		"standard": "No",
+		"roles": [{"role": "System Manager"}, {"role": "Manufacturing Manager"}, {"role": "Stock Manager"}],
+	},
+	{
+		"name": "led-rpc-test",
+		"page_name": "led-rpc-test",
+		"title": "LED RPC Testing",
+		"module": MODULE,
+		"standard": "No",
+		"roles": [{"role": "System Manager"}, {"role": "Manufacturing Manager"}],
+	},
+	{
+		"name": "device-claim",
+		"page_name": "device-claim",
+		"title": "USC Device Claim",
+		"module": MODULE,
+		"standard": "No",
+		"roles": [{"role": "System Manager"}, {"role": "Manufacturing Manager"}, {"role": "Stock Manager"}],
+	},
+]
+
+NAV_ITEMS = [
+	{"label": "USC Dashboard", "target_type": "Page", "link_to": "usc-dashboard", "color": "Blue"},
+	{"label": "LED RPC Testing", "target_type": "Page", "link_to": "led-rpc-test", "color": "Blue"},
+	{"label": "USC Device Claim", "target_type": "Page", "link_to": "device-claim", "color": "Blue"},
+	{
+		"label": "USC Sorter Hosts",
+		"target_type": "DocType",
+		"link_to": "USC Sorter Host",
+		"doc_view": "List",
+		"color": "Grey",
+	},
+	{
+		"label": "USC Containers",
+		"target_type": "DocType",
+		"link_to": "USC Container",
+		"doc_view": "List",
+		"color": "Grey",
+	},
+	{
+		"label": "USC Sorter Settings",
+		"target_type": "DocType",
+		"link_to": "USC Sorter Settings",
+		"color": "Grey",
+	},
+]
