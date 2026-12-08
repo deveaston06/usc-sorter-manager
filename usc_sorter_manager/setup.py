@@ -4,6 +4,7 @@ import time
 
 import frappe
 from frappe.permissions import add_permission, update_permission_property
+from frappe.utils import get_url
 from frappe.utils.password import get_decrypted_password
 
 from usc_sorter_manager.doctype_defs import DOCTYPES, MODULE, NAV_ITEMS, PAGES
@@ -255,6 +256,7 @@ def create_tb_ingest_user():
 	frappe.db.set_single_value(
 		"USC Sorter Settings",
 		{
+			"erpnext_url": _get_erpnext_site_url(),
 			"erpnext_api_key": user.api_key,
 			"erpnext_api_secret": api_secret,
 		},
@@ -287,3 +289,12 @@ def cleanup_tb_ingest_user():
 		frappe.delete_doc("Role", INGEST_ROLE_NAME, ignore_permissions=True, force=True)
 
 	frappe.clear_cache()
+
+def _get_erpnext_site_url():
+	url = (get_url() or "").strip().rstrip("/")
+	if url:
+		return url
+	site = getattr(frappe.local, "site", None)
+	if site:
+		return f"https://{site}"
+	return ""
