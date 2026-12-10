@@ -1,10 +1,12 @@
+from urllib.parse import quote
+
 import frappe
 import requests
 from frappe import _
+from frappe.utils import now_datetime
 
 from usc_sorter_manager.setup import create_wip_stage_attribute
 
-TB_CLOUD_URL = "https://eu.thingsboard.cloud"
 
 def get_sorter_settings():
     doc = frappe.get_single("USC Sorter Settings")
@@ -121,17 +123,6 @@ def validate_host_workstation_type(doc, method=None):
 		)
 
 
-def _tb_headers():
-    # Store tb_api_key in site_config.json or a restricted Settings DocType
-    api_key = frappe.conf.get("tb_api_key")
-    if not api_key:
-        frappe.throw(_("Missing tb_api_key in site configuration."))
-
-    return {
-        "Content-Type": "application/json",
-        "X-Authorization": f"ApiKey {api_key.strip()}",
-    }
-
 @frappe.whitelist()
 def test_set_led(device_id, drawer, tiny, color):
     """Sends two-way setLed RPC to ESP32 via ThingsBoard Cloud."""
@@ -169,24 +160,47 @@ def test_set_led(device_id, drawer, tiny, color):
     return res.json()
 
 @frappe.whitelist()
-def claim_device_with_code(device_name, secret_code, customer=None):
+def claim_device_with_code(device_name, secret_code):
     device_name = (device_name or "").strip()
     secret_code = (secret_code or "").strip()
 
     if not device_name or not secret_code:
         frappe.throw(_("Device name and secret code are required."))
 
+    host_type = "USC Sorter Host"
+    if not frappe.db.exists("Workstation Type", host_type):
+        frappe.get_doc(
+            {
+                "doctype": "Workstation Type",
+                "workstation_type": host_type,
+            }
+        ).insert(ignore_permissions=True)
+
+    if not frappe.db.exists("Workstation", device_name):
+        ws = frappe.get_doc(
+            {
+                "doctype": "Workstation",
+                "workstation_name": device_name,
+                "workstation_type": host_type,
+            }
+        )
+        ws.insert(ignore_permissions=True)
+        workstation_name = ws.name
+    else:
+        workstation_name = device_name
+        if not frappe.db.get_value("Workstation", workstation_name, "workstation_type"):
+            frappe.db.set_value("Workstation", workstation_name, "workstation_type", host_type)
+
     base_url, headers = _tb_client_config()
+    base_url = (base_url or "").rstrip("/")
+    encoded_name = quote(device_name, safe="")
     payload = {
-        "deviceName": device_name,
-        "claimData": {
-            "secretKey": secret_code,
-        },
+        "secretKey": secret_code,
     }
 
     try:
         res = requests.post(
-            f"{base_url}/api/customer/device/claim",
+            f"{base_url}/api/customer/device/{encoded_name}/claim",
             json=payload,
             headers=headers,
             timeout=10,
@@ -203,29 +217,35 @@ def claim_device_with_code(device_name, secret_code, customer=None):
 
     tb_data = res.json()
     tb_device_id = (tb_data.get("id") or {}).get("id")
+    seen_at = now_datetime()
 
-    if not frappe.db.exists("Serial No", device_name):
-        doc = frappe.get_doc({
-            "doctype": "Serial No",
-            "serial_no": device_name,
-            "item_code": "USC-CON-WIP",
-            "status": "Active",
-            "custom_tb_device_id": tb_device_id,
-            "custom_customer": customer,
-        })
+    if not frappe.db.exists("USC Sorter Host", workstation_name):
+        doc = frappe.get_doc(
+            {
+                "doctype": "USC Sorter Host",
+                "workstation": workstation_name,
+                "status": "Online",
+                "last_seen": seen_at,
+            }
+        )
         doc.insert(ignore_permissions=True)
     else:
-        updates = {"custom_tb_device_id": tb_device_id}
-        if customer:
-            updates["custom_customer"] = customer
-        frappe.db.set_value("Serial No", device_name, updates)
+        frappe.db.set_value(
+            "USC Sorter Host",
+            workstation_name,
+            {
+                "status": "Online",
+                "last_seen": seen_at,
+            },
+        )
 
     frappe.db.commit()
 
     return {
         "status": "ok",
         "device_id": tb_device_id,
-        "message": _("Device {0} claimed successfully.").format(device_name),
+        "host": device_name,
+        "message": _("Host {0} claimed successfully.").format(device_name),
     }
 
 @frappe.whitelist()

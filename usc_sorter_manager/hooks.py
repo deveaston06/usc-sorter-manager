@@ -25,7 +25,10 @@ app_license = "mit"
 
 # include js, css files in header of desk.html
 # app_include_css = "/assets/usc_sorter_manager/css/usc_sorter_manager.css"
-# app_include_js = "/assets/usc_sorter_manager/js/usc_sorter_manager.js"
+app_include_js = [
+	"/assets/usc_sorter_manager/js/usc_sorter_host_list.js",
+	"/assets/usc_sorter_manager/js/usc_sorter_settings.js"
+]
 
 # include js, css files in header of web template
 # web_include_css = "/assets/usc_sorter_manager/css/usc_sorter_manager.css"
@@ -42,7 +45,7 @@ app_license = "mit"
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-doctype_js = {"USC Sorter Settings": "public/js/usc_sorter_settings.js"}
+# doctype_js = {"USC Sorter Settings": "public/js/usc_sorter_settings.js"}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
