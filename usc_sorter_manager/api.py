@@ -273,18 +273,141 @@ def test_tb_settings(tb_url=None):
 
 @frappe.whitelist()
 def sync_tb_attributes():
-	payload = frappe.request.get_json(silent=True) or frappe.form_dict
-	tb_device_id = payload.get("tb_device_id")
-	device_name = payload.get("device_name")
-	attributes = payload.get("attributes")
+	payload = frappe.request.get_json(silent=True)
+	if not isinstance(payload, dict):
+		raw_bytes = getattr(frappe.request, "data", b"") or b""
+		raw_text = raw_bytes.decode("utf-8", errors="replace").strip() if isinstance(raw_bytes, bytes) else str(raw_bytes).strip()
+		if raw_text:
+			try:
+				parsed = frappe.parse_json(raw_text)
+				if isinstance(parsed, dict):
+					payload = parsed
+			except Exception:
+				pass
 
+	form_data = {k: v for k, v in dict(frappe.form_dict or {}).items() if k != "cmd"}
+	query_data = dict(frappe.request.args or {})
+
+	if not isinstance(payload, dict) or not payload:
+		payload = form_data or query_data or {}
+
+	device_name = (
+		payload.get("device_name")
+		or payload.get("deviceName")
+		or form_data.get("device_name")
+		or form_data.get("deviceName")
+		or query_data.get("device_name")
+		or query_data.get("deviceName")
+	)
+
+	attributes = payload.get("attributes")
 	if isinstance(attributes, str):
-		attributes = frappe.parse_json(attributes)
+		try:
+			attributes = frappe.parse_json(attributes)
+		except Exception:
+			attributes = None
 
 	if not isinstance(attributes, dict):
-		frappe.throw(_("Invalid attributes payload."))
+		ignored = {"cmd", "device_name", "deviceName", "tb_device_id", "attributes", "ts", "mqttTopic"}
+		inferred = {k: v for k, v in payload.items() if k not in ignored}
+		if inferred:
+			attributes = inferred
 
-	frappe.logger("usc_sorter").info(
-		f"TB attrs for {device_name or tb_device_id}: {attributes}"
-	)
-	return {"status": "ok", "received_keys": list(attributes.keys())}
+	if not isinstance(attributes, dict) or not attributes:
+		frappe.throw(
+			_("Invalid attributes payload. ct={0} form_keys={1} query_keys={2} raw_len={3}").format(
+				frappe.request.headers.get("Content-Type"),
+				list(form_data.keys()),
+				list(query_data.keys()),
+				len(getattr(frappe.request, "data", b"") or b""),
+			)
+		)
+
+	frappe.logger("usc_sorter").info(f"TB attrs for {device_name}: {attributes}")
+	return {
+		"status": "ok",
+		"device_name": device_name,
+		"received_keys": list(attributes.keys()),
+	}
+
+def _tb_reclaim_device(device_name: str, tb_url=None):
+	"""Call ThingsBoard's reclaim endpoint by device name."""
+	base_url, headers = _tb_client_config(tb_url=tb_url)
+	encoded_name = quote(str(device_name).strip(), safe="")
+	url = f"{base_url}/api/customer/device/{encoded_name}/claim"
+
+	try:
+		resp = requests.delete(url, headers=headers, timeout=15)
+	except requests.RequestException as exc:
+		frappe.throw(_("Failed to reach ThingsBoard to unclaim '{0}': {1}").format(device_name, exc))
+
+	if resp.status_code not in (200, 204):
+		frappe.throw(
+			_("ThingsBoard rejected unclaim for '{0}' (HTTP {1}): {2}").format(
+				device_name, resp.status_code, resp.text
+			)
+		)
+
+
+@frappe.whitelist()
+def unclaim_device(device_name: str):
+	"""Unclaim a USC Sorter Host in ThingsBoard and reset its ERPNext record."""
+	if not device_name:
+		frappe.throw(_("Device name is required."))
+
+	doc_name = device_name
+	if not frappe.db.exists("USC Sorter Host", doc_name):
+		meta = frappe.get_meta("USC Sorter Host")
+		for candidate_field in ("workstation", "device_name"):
+			if meta.has_field(candidate_field):
+				found = frappe.db.get_value("USC Sorter Host", {candidate_field: device_name}, "name")
+				if found:
+					doc_name = found
+					break
+
+	if not frappe.db.exists("USC Sorter Host", doc_name):
+		frappe.throw(_("USC Sorter Host '{0}' was not found.").format(device_name))
+
+	doc = frappe.get_doc("USC Sorter Host", doc_name)
+	doc.check_permission("write")
+
+	# Determine the ThingsBoard device name (custom field if present, else doc.name)
+	meta = frappe.get_meta("USC Sorter Host")
+	tb_device_name = getattr(doc, "device_name", None) or doc.name
+
+	_tb_reclaim_device(tb_device_name)
+
+	if meta.has_field("status"):
+		doc.status = "Pending Registration"
+
+	for optional_field, cleared_value in (
+		("claimed_by", None),
+		("claimed_on", None),
+		("device_id", None),
+		("thingsboard_device_id", None),
+		("access_token", None),
+	):
+		if meta.has_field(optional_field):
+			setattr(doc, optional_field, cleared_value)
+
+	if meta.has_field("last_seen"):
+		doc.last_seen = now_datetime()
+
+	doc.save()
+
+	if frappe.db.exists("DocType", "USC Container"):
+		container_meta = frappe.get_meta("USC Container")
+		if container_meta.has_field("current_host"):
+			frappe.db.set_value(
+				"USC Container",
+				{"current_host": doc.name},
+				"current_host",
+				None,
+			)
+
+	return {
+		"status": "unclaimed",
+		"name": doc.name,
+		"tb_device_name": tb_device_name,
+		"host_status": getattr(doc, "status", None),
+	}

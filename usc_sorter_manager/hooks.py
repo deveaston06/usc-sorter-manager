@@ -11,14 +11,14 @@ app_license = "mit"
 # required_apps = []
 
 # Each item in the list will be shown as an app in the apps page
-# add_to_apps_screen = [
-# 	{
-# 		"name": "usc_sorter_manager",
-# 		"logo": "/assets/usc_sorter_manager/usc-logo.png",
-# 		"title": "USC Sorter Manager",
-# 		"route": "/desk/usc_sorter_manager",
-# 	}
-# ]
+add_to_apps_screen = [
+	{
+		"name": "usc_sorter_manager",
+		"logo": "/assets/usc_sorter_manager/usc-logo.png",
+		"title": "USC Sorter Manager",
+		"route": "/desk/usc_sorter_manager",
+	}
+]
 
 # Includes in <head>
 # ------------------
@@ -26,6 +26,7 @@ app_license = "mit"
 # include js, css files in header of desk.html
 # app_include_css = "/assets/usc_sorter_manager/css/usc_sorter_manager.css"
 app_include_js = [
+	"/assets/usc_sorter_manager/js/usc_sorter_host.js",
 	"/assets/usc_sorter_manager/js/usc_sorter_host_list.js",
 	"/assets/usc_sorter_manager/js/usc_sorter_settings.js"
 ]

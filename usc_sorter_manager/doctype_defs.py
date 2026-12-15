@@ -52,7 +52,6 @@ USC_SORTER_HOST = {
 			"label": "Warehouse",
 			"fieldtype": "Link",
 			"options": "Warehouse",
-			"fetch_from": "current_host.warehouse",
 			"read_only": 1,
 		},
 		# Connection info (written by the device API)
@@ -105,14 +104,6 @@ USC_CONTAINER = {
 			"read_only": 1,
 			"in_list_view": 1,
 		},
-		{
-			"fieldname": "warehouse",
-			"label": "Warehouse",
-			"fieldtype": "Link",
-			"options": "Warehouse",
-			"fetch_from": "current_host.warehouse",
-			"read_only": 1,
-		},
 		{"fieldname": "location_section", "label": "Location", "fieldtype": "Section Break"},
 		# Containers are hot-pluggable, so this is only "where it was last seen", not ownership.
 		{
@@ -123,6 +114,14 @@ USC_CONTAINER = {
 			"read_only": 1,
 			"in_list_view": 1,
 			"in_standard_filter": 1,
+		},
+		{
+			"fieldname": "warehouse",
+			"label": "Warehouse",
+			"fieldtype": "Link",
+			"options": "Warehouse",
+			"fetch_from": "current_host.warehouse",
+			"read_only": 1,
 		},
 		{
 			"fieldname": "last_seen",

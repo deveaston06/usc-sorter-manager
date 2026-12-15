@@ -105,7 +105,7 @@ def create_doctypes():
 			doc.save(ignore_permissions=True)
 
 def create_workspace_and_sidebar():
-	"""Creates or refreshes both the Workspace and Workspace Sidebar from NAV_ITEMS."""
+	"""Creates or refreshes the Workspace (and legacy Workspace Sidebar if present) from NAV_ITEMS."""
 	sidebar_items = [
 		{
 			"type": "Link",
@@ -116,18 +116,22 @@ def create_workspace_and_sidebar():
 		for item in NAV_ITEMS
 	]
 
-	if frappe.db.exists("Workspace Sidebar", MODULE):
-		frappe.delete_doc("Workspace Sidebar", MODULE, ignore_permissions=True, force=True)
+	if frappe.db.exists("DocType", "Workspace Sidebar"):
+		try:
+			if frappe.db.exists("Workspace Sidebar", MODULE):
+				frappe.delete_doc("Workspace Sidebar", MODULE, ignore_permissions=True, force=True)
 
-	frappe.get_doc(
-		{
-			"doctype": "Workspace Sidebar",
-			"title": MODULE,
-			"module": MODULE,
-			"public": 1,
-			"items": sidebar_items,
-		}
-	).insert(ignore_permissions=True)
+			frappe.get_doc(
+				{
+					"doctype": "Workspace Sidebar",
+					"title": MODULE,
+					"module": MODULE,
+					"public": 1,
+					"items": sidebar_items,
+				}
+			).insert(ignore_permissions=True)
+		except Exception:
+			frappe.log_error(title="USC workspace sidebar creation skipped/failed", message=frappe.get_traceback())
 
 	if frappe.db.exists("Workspace", WORKSPACE):
 		frappe.delete_doc("Workspace", WORKSPACE, ignore_permissions=True, force=True)
@@ -168,7 +172,7 @@ def create_workspace_and_sidebar():
 				"label": WORKSPACE,
 				"title": WORKSPACE,
 				"module": MODULE,
-				"app": "erpnext",
+				"app": "usc_sorter_manager",
 				"public": 1,
 				"is_hidden": 0,
 				"icon": WORKSPACE_ICON,
@@ -178,7 +182,6 @@ def create_workspace_and_sidebar():
 		).insert(ignore_permissions=True)
 	except Exception:
 		frappe.log_error(title="USC workspace creation failed", message=frappe.get_traceback())
-
 
 def fix_module_def_app():
 	if frappe.db.exists("Module Def", MODULE):
