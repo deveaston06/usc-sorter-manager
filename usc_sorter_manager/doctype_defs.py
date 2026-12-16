@@ -52,7 +52,6 @@ USC_SORTER_HOST = {
 			"label": "Warehouse",
 			"fieldtype": "Link",
 			"options": "Warehouse",
-			"read_only": 1,
 		},
 		# Connection info (written by the device API)
 		{"fieldname": "connection_section", "label": "Connection", "fieldtype": "Section Break"},
@@ -160,21 +159,21 @@ USC_SORTER_SETTINGS = {
 			"label": "ERPNext URL",
 			"fieldtype": "Data",
 			"read_only": 1,
-			"description": "This should be your ERPNext Website URL. Copy and paste this into your Thingsboard User Server Attributes, naming it \"ERPNext URL\".",
+			"description": "This should be your ERPNext Website URL. Copy and paste this into your Thingsboard Customer (not User) Server Attributes, naming it \"ERPNext URL\".",
 		},
 		{
 			"fieldname": "erpnext_api_key",
 			"label": "ERPNext API Key",
 			"fieldtype": "Data",
 			"read_only": 1,
-			"description": "Read-only generated API Key for USC Sorter Ingest. Copy and paste this into your Thingsboard User Server Attributes, naming it \"ERPNext API Key\".",
+			"description": "Read-only generated API Key for USC Sorter Ingest. Copy and paste this into your Thingsboard Customer (not User) Server Attributes, naming it \"ERPNext API Key\".",
 		},
 		{
 			"fieldname": "erpnext_api_secret",
 			"label": "ERPNext API Secret",
 			"fieldtype": "Data",
 			"read_only": 1,
-			"description": "Read-only generated API Secret for USC Sorter Ingest. Copy and paste this into your Thingsboard User Server Attributes, naming it \"ERPNext API Secret\".",
+			"description": "Read-only generated API Secret for USC Sorter Ingest. Copy and paste this into your Thingsboard Customer (not User) Server Attributes, naming it \"ERPNext API Secret\".",
 		},
 	],
 	"permissions": [

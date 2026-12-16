@@ -1,3 +1,4 @@
+import json
 from urllib.parse import quote
 
 import frappe
@@ -12,7 +13,6 @@ def get_sorter_settings():
     doc = frappe.get_single("USC Sorter Settings")
     tb_url = (doc.thingsboard_url or "https://eu.thingsboard.cloud").strip().rstrip("/")
     api_key = doc.get_password("api_key", raise_exception=False)
-    owner_email = (doc.owner_email or "").strip()
 
     if not api_key:
         frappe.throw(_("Please configure the ThingsBoard API Key in USC Sorter Settings."))
@@ -20,7 +20,6 @@ def get_sorter_settings():
     return {
         "tb_url": tb_url,
         "api_key": api_key.strip(),
-        "owner_email": owner_email,
     }
 
 def _tb_client_config(tb_url=None):
@@ -122,42 +121,6 @@ def validate_host_workstation_type(doc, method=None):
 			_("Workstation {0} must have Workstation Type 'USC Sorter Host'").format(doc.workstation)
 		)
 
-
-@frappe.whitelist()
-def test_set_led(device_id, drawer, tiny, color):
-    """Sends two-way setLed RPC to ESP32 via ThingsBoard Cloud."""
-    drawer_int = int(drawer)
-    tiny_int = int(tiny)
-    color_str = (color or "").strip().lower()
-
-    if color_str not in ("green", "red", "blue"):
-        frappe.throw(_("Color must be one of: green, red, blue."))
-
-    base_url, headers = _tb_client_config()
-    payload = {
-        "method": "setLed",
-        "params": {
-            "drawer": drawer_int,
-            "tiny": tiny_int,
-            "color": color_str,
-        },
-        "timeout": 5000,
-    }
-
-    url = f"{base_url}/api/plugins/rpc/twoway/{device_id}"
-
-    try:
-        res = requests.post(url, json=payload, headers=headers, timeout=10)
-    except requests.exceptions.RequestException as exc:
-        frappe.log_error(title="ThingsBoard setLed RPC Error", message=str(exc))
-        frappe.throw(_("Failed to reach ThingsBoard Cloud RPC endpoint."))
-
-    if res.status_code != 200:
-        frappe.throw(
-            _("ThingsBoard RPC failed ({0}): {1}").format(res.status_code, res.text)
-        )
-
-    return res.json()
 
 @frappe.whitelist()
 def claim_device_with_code(device_name, secret_code):
@@ -271,63 +234,120 @@ def test_tb_settings(tb_url=None):
         ),
     }
 
+def _resolve_sorter_host(device_name):
+	if not device_name:
+		return None
+
+	if frappe.db.exists("USC Sorter Host", device_name):
+		return device_name
+
+	return frappe.db.get_value("USC Sorter Host", {"workstation": device_name}, "name")
+
+
+def _upsert_container(udid, host_name, seen_at):
+	created = False
+
+	if frappe.db.exists("USC Container", udid):
+		doc = frappe.get_doc("USC Container", udid)
+	else:
+		doc = frappe.new_doc("USC Container")
+		doc.udid = udid
+		created = True
+
+	if host_name:
+		doc.current_host = host_name
+
+	doc.last_seen = seen_at
+
+	if created:
+		doc.insert(ignore_permissions=True)
+	else:
+		doc.save(ignore_permissions=True)
+
+	return doc.name, created
+
+
 @frappe.whitelist()
 def sync_tb_attributes():
+	raw_bytes = getattr(frappe.request, "data", b"") or b""
+	raw_text = (
+		raw_bytes.decode("utf-8", errors="replace").strip()
+		if isinstance(raw_bytes, bytes)
+		else str(raw_bytes).strip()
+	)
+
 	payload = frappe.request.get_json(silent=True)
-	if not isinstance(payload, dict):
-		raw_bytes = getattr(frappe.request, "data", b"") or b""
-		raw_text = raw_bytes.decode("utf-8", errors="replace").strip() if isinstance(raw_bytes, bytes) else str(raw_bytes).strip()
-		if raw_text:
-			try:
-				parsed = frappe.parse_json(raw_text)
-				if isinstance(parsed, dict):
-					payload = parsed
-			except Exception:
-				pass
+	if not isinstance(payload, dict) and raw_text:
+		try:
+			parsed = frappe.parse_json(raw_text)
+			if isinstance(parsed, dict):
+				payload = parsed
+		except Exception:
+			pass
 
 	form_data = {k: v for k, v in dict(frappe.form_dict or {}).items() if k != "cmd"}
-	query_data = dict(frappe.request.args or {})
-
 	if not isinstance(payload, dict) or not payload:
-		payload = form_data or query_data or {}
+		payload = form_data or {}
 
 	device_name = (
 		payload.get("device_name")
 		or payload.get("deviceName")
 		or form_data.get("device_name")
 		or form_data.get("deviceName")
-		or query_data.get("device_name")
-		or query_data.get("deviceName")
 	)
-
 	attributes = payload.get("attributes")
+
 	if isinstance(attributes, str):
 		try:
 			attributes = frappe.parse_json(attributes)
 		except Exception:
 			attributes = None
 
-	if not isinstance(attributes, dict):
-		ignored = {"cmd", "device_name", "deviceName", "tb_device_id", "attributes", "ts", "mqttTopic"}
-		inferred = {k: v for k, v in payload.items() if k not in ignored}
-		if inferred:
-			attributes = inferred
-
 	if not isinstance(attributes, dict) or not attributes:
-		frappe.throw(
-			_("Invalid attributes payload. ct={0} form_keys={1} query_keys={2} raw_len={3}").format(
-				frappe.request.headers.get("Content-Type"),
-				list(form_data.keys()),
-				list(query_data.keys()),
-				len(getattr(frappe.request, "data", b"") or b""),
-			)
+		frappe.throw(_("Invalid attributes payload."))
+
+	seen_at = now_datetime()
+	host_name = _resolve_sorter_host(device_name)
+
+	# Keep USC Sorter Host activity fresh when matched
+	if host_name:
+		frappe.db.set_value(
+			"USC Sorter Host",
+			host_name,
+			{"last_seen": seen_at, "status": "Online"},
+			update_modified=False,
 		)
 
-	frappe.logger("usc_sorter").info(f"TB attrs for {device_name}: {attributes}")
+	raw_containers = attributes.get("containers", "")
+	if isinstance(raw_containers, list):
+		udids = [str(x).strip() for x in raw_containers if str(x).strip()]
+	elif isinstance(raw_containers, str):
+		udids = [part.strip() for part in raw_containers.split(",") if part.strip()]
+	else:
+		udids = []
+
+	created_list = []
+	updated_list = []
+
+	for udid in udids:
+		doc_name, was_created = _upsert_container(
+			udid=udid,
+			host_name=host_name,
+			seen_at=seen_at,
+		)
+		if was_created:
+			created_list.append(doc_name)
+		else:
+			updated_list.append(doc_name)
+
+	frappe.db.commit()
+
 	return {
 		"status": "ok",
-		"device_name": device_name,
-		"received_keys": list(attributes.keys()),
+		"deviceName": device_name,
+		"host": host_name,
+		"created": created_list,
+		"updated": updated_list,
 	}
 
 def _tb_reclaim_device(device_name: str, tb_url=None):
@@ -410,4 +430,165 @@ def unclaim_device(device_name: str):
 		"name": doc.name,
 		"tb_device_name": tb_device_name,
 		"host_status": getattr(doc, "status", None),
+	}
+def _resolve_tb_device_name(host_name):
+	if not host_name:
+		frappe.throw(_("Please select a USC Sorter Host."))
+
+	host_doc = frappe.get_doc("USC Sorter Host", host_name)
+	meta = frappe.get_meta("USC Sorter Host")
+	fieldnames = {f.fieldname for f in meta.fields}
+
+	for candidate in ("tb_device_name", "device_name", "workstation"):
+		if candidate in fieldnames and getattr(host_doc, candidate, None):
+			return getattr(host_doc, candidate)
+
+	return host_doc.name
+
+
+@frappe.whitelist()
+def get_sorter_hosts():
+	if not frappe.db.exists("DocType", "USC Sorter Host"):
+		return []
+
+	rows = frappe.get_all(
+		"USC Sorter Host",
+		fields=["name", "workstation", "status", "warehouse"],
+		order_by="modified desc",
+		ignore_permissions=True,
+	)
+
+	return [
+		{
+			"host_name": r.get("name"),
+			"device_name": r.get("workstation") or r.get("name"),
+			"warehouse": r.get("warehouse"),
+			"status": r.get("status"),
+		}
+		for r in rows
+	]
+
+@frappe.whitelist()
+def get_containers_for_host(host_name):
+	if not host_name:
+		return []
+
+	containers = frappe.get_all(
+		"USC Container",
+		filters={"current_host": host_name},
+		fields=["name", "udid", "item_code", "item_name", "current_host", "warehouse", "last_seen"],
+		order_by="udid asc",
+		ignore_permissions=True,
+	)
+	for row in containers:
+		if not row.get("udid"):
+			row["udid"] = row.get("name")
+	return containers
+
+def _lookup_tb_device_id(tb_url: str, headers: dict, device_name: str) -> str:
+	dev_resp = requests.get(
+		f"{tb_url}/api/tenant/devices",
+		params={"deviceName": device_name},
+		headers=headers,
+		timeout=10,
+	)
+
+	if dev_resp.status_code == 403:
+		user_resp = requests.get(
+			f"{tb_url}/api/auth/user",
+			headers=headers,
+			timeout=10,
+		)
+		if not user_resp.ok:
+			frappe.throw(
+				_("ThingsBoard user lookup failed ({0}): {1}").format(
+					user_resp.status_code, user_resp.text[:300]
+				)
+			)
+
+		user_data = user_resp.json()
+		customer_id = (user_data.get("customerId") or {}).get("id")
+		if not customer_id:
+			frappe.throw(
+				_("ThingsBoard API key user is not linked to a Customer and lacks tenant device access.")
+			)
+
+		cust_resp = requests.get(
+			f"{tb_url}/api/customer/{customer_id}/devices",
+			params={"pageSize": 100, "page": 0, "textSearch": device_name},
+			headers=headers,
+			timeout=10,
+		)
+		if not cust_resp.ok:
+			frappe.throw(
+				_("ThingsBoard customer device lookup failed ({0}): {1}").format(
+					cust_resp.status_code, cust_resp.text[:300]
+				)
+			)
+
+		devices = (cust_resp.json() or {}).get("data") or []
+		match = next((d for d in devices if d.get("name") == device_name), None) or (
+			devices[0] if devices else None
+		)
+		tb_device_id = (match or {}).get("id", {}).get("id")
+		if not tb_device_id:
+			frappe.throw(
+				_("Device '{0}' not found under Customer '{1}' in ThingsBoard.").format(
+					device_name, customer_id
+				)
+			)
+		return tb_device_id
+
+	if not dev_resp.ok:
+		frappe.throw(
+			_("ThingsBoard device lookup failed ({0}): {1}").format(
+				dev_resp.status_code, dev_resp.text[:300]
+			)
+		)
+
+	dev_data = dev_resp.json()
+	tb_device_id = (dev_data.get("id") or {}).get("id")
+	if not tb_device_id:
+		frappe.throw(_("Device '{0}' not found in ThingsBoard.").format(device_name))
+	return tb_device_id
+
+@frappe.whitelist()
+def send_sorter_rpc(host_name, method, params=None):
+	if isinstance(params, str):
+		params = frappe.parse_json(params)
+	params = dict(params or {})
+
+	device_name = _resolve_tb_device_name(host_name)
+
+	# Always use alltinypsa for all-PSA commands
+	rpc_method = "alltinypsa" if method in ("alltinypsa", "toggleallpsa") else method
+	params.pop("state", None)
+
+	rpc_payload = {
+		"method": rpc_method,
+		"params": params,
+	}
+
+	tb_url, headers = _tb_client_config()
+	tb_device_id = _lookup_tb_device_id(tb_url, headers, device_name)
+
+	rpc_resp = requests.post(
+		f"{tb_url}/api/plugins/rpc/oneway/{tb_device_id}",
+		headers=headers,
+		data=json.dumps(rpc_payload),
+		timeout=10,
+	)
+	if not rpc_resp.ok:
+		frappe.throw(
+			_("ThingsBoard RPC call failed ({0}): {1}").format(
+				rpc_resp.status_code, rpc_resp.text[:300]
+			)
+		)
+
+	return {
+		"status": "sent",
+		"host_name": host_name,
+		"device_name": device_name,
+		"tb_device_id": tb_device_id,
+		"payload": rpc_payload,
 	}
