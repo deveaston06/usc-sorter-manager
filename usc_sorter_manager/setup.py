@@ -245,10 +245,10 @@ def create_tb_ingest_user():
 		user.save(ignore_permissions=True)
 
 	# Keep USC Container locked to read/write only
-	container_flags = {
+	container_host_workstation_flags = {
 		"read": 1,
 		"write": 1,
-		"create": 0,
+		"create": 1,
 		"delete": 0,
 		"submit": 0,
 		"cancel": 0,
@@ -260,17 +260,26 @@ def create_tb_ingest_user():
 		"print": 0,
 		"email": 0,
 	}
-	_sync_role_permissions("USC Container", INGEST_ROLE_NAME, container_flags)
+	_sync_role_permissions("USC Container", INGEST_ROLE_NAME, container_host_workstation_flags)
+	_sync_role_permissions("USC Sorter Host", INGEST_ROLE_NAME, container_host_workstation_flags)
+	_sync_role_permissions("Workstation", INGEST_ROLE_NAME, container_host_workstation_flags)
+	_sync_role_permissions("Workstation Type", INGEST_ROLE_NAME, container_host_workstation_flags)
 
 	# Allow Stock Entry create, edit (write), and submit for partial split/submission
 	stock_entry_flags = {
 		"read": 1,
 		"write": 1,
 		"create": 1,
+		"delete": 0,
 		"submit": 1,
 		"cancel": 0,
 		"amend": 0,
-		"delete": 0,
+		"report": 0,
+		"export": 0,
+		"import": 0,
+		"share": 0,
+		"print": 0,
+		"email": 0,
 	}
 	_sync_role_permissions("Stock Entry", INGEST_ROLE_NAME, stock_entry_flags)
 

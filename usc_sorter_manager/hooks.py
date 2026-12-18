@@ -16,7 +16,7 @@ add_to_apps_screen = [
 		"name": "usc_sorter_manager",
 		"logo": "/assets/usc_sorter_manager/usc-logo.png",
 		"title": "USC Sorter Manager",
-		"route": "/desk/usc-sorter-manager",
+		"route": "/desk/usc-dashboard",
 	}
 ]
 
@@ -158,11 +158,11 @@ after_migrate = "usc_sorter_manager.setup.after_migrate"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"USC Sorter Settings": {
-# 		"refresh": "usc_sorter_manager.api.test_tb_settings",
-# 	}
-# }
+doc_events = {
+	"USC Sorter Host": {
+		"on_update": "usc_sorter_manager.api.sync_host_warehouse_to_workstation",
+	}
+}
 # commented due to it only for CRUD Events
 
 # Scheduled Tasks

@@ -33,89 +33,6 @@ def _tb_client_config(tb_url=None):
     }
     return base_url, headers
 
-@frappe.whitelist()
-def create_variants_demo():
-	"""Button 1: Create template item USC-CON-WIP and generate variants."""
-	template_code = "USC-CON-WIP"
-	create_wip_stage_attribute()
-
-	# 1. Create Template Item if missing
-	if not frappe.db.exists("Item", template_code):
-		template = frappe.get_doc(
-			{
-				"doctype": "Item",
-				"item_code": template_code,
-				"item_name": "USC-CON-WIP",
-				"item_group": "Sub Assemblies",
-				"has_variants": 1,
-				"variant_based_on": "Item Attribute",
-				"attributes": [
-					{
-						"attribute": "Work In Progress Stage",
-						"numeric_values": 1,
-						"from_range": 1.0,
-						"to_range": 99.0,
-						"increment": 1.0,
-					}
-				],
-			}
-		)
-		template.insert(ignore_permissions=True)
-		frappe.db.commit()
-
-	# 2. Trigger Enqueue Variant Creation (similar to log trace)
-	from erpnext.controllers.item_variant import enqueue_multiple_variant_creation
-
-	args = {"Work In Progress Stage": ["1", "2", "3"]}
-	try:
-		count = enqueue_multiple_variant_creation(template_code, args)
-		return _("Variant creation finished: {0}").format(count)
-	except Exception as e:
-		frappe.log_error(title="Variant Creation Failed", message=frappe.get_traceback())
-		raise e
-
-
-@frappe.whitelist()
-def create_boms_demo():
-	"""Button 2: Create sample BOMs for the variants created."""
-	variants = ["USC-CON-WIP-1", "USC-CON-WIP-2", "USC-CON-WIP-3"]
-	created_boms = []
-
-	for variant in variants:
-		if not frappe.db.exists("Item", variant):
-			continue
-
-		bom_name = f"BOM-{variant}-001"
-		if frappe.db.exists("BOM", bom_name):
-			continue
-
-		# Create BOM as seen in log traces (requires Workstation or Workstation Type for operations)
-		bom = frappe.get_doc(
-			{
-				"doctype": "BOM",
-				"item": variant,
-				"is_active": 1,
-				"is_default": 1,
-				"quantity": 1.0,
-				"uom": "Nos",
-				"with_operations": 1,
-				"operations": [
-					{
-						"operation": "Assembly",
-						"workstation_type": "Soldering Station",  # Resolves log error: Row 1: Workstation/Type mandatory
-						"time_in_mins": 10,
-						"hour_rate": 15,
-					}
-				],
-				"items": [{"item_code": "EL-CER-CAP", "qty": 2, "uom": "Nos"}],
-			}
-		)
-		bom.insert(ignore_permissions=True)
-		created_boms.append(bom.name)
-
-	return _("Created BOMs: {0}").format(", ".join(created_boms) if created_boms else "None (already exist)")
-
-
 def validate_host_workstation_type(doc, method=None):
 	wtype = frappe.db.get_value("Workstation", doc.workstation, "workstation_type")
 	if wtype != "USC Sorter Host":
@@ -139,7 +56,7 @@ def claim_device_with_code(device_name, secret_code):
                 "doctype": "Workstation Type",
                 "workstation_type": host_type,
             }
-        ).insert(ignore_permissions=True)
+        ).insert()
 
     if not frappe.db.exists("Workstation", device_name):
         ws = frappe.get_doc(
@@ -149,7 +66,7 @@ def claim_device_with_code(device_name, secret_code):
                 "workstation_type": host_type,
             }
         )
-        ws.insert(ignore_permissions=True)
+        ws.insert()
         workstation_name = ws.name
     else:
         workstation_name = device_name
@@ -193,7 +110,7 @@ def claim_device_with_code(device_name, secret_code):
                 "last_seen": seen_at,
             }
         )
-        doc.insert(ignore_permissions=True)
+        doc.insert()
     else:
         frappe.db.set_value(
             "USC Sorter Host",
@@ -239,9 +156,9 @@ def _upsert_container(udid, host_name, seen_at):
 	doc.last_seen = seen_at
 
 	if created:
-		doc.insert(ignore_permissions=True)
+		doc.insert()
 	else:
-		doc.save(ignore_permissions=True)
+		doc.save()
 
 	return doc.name, created
 
@@ -316,28 +233,40 @@ def sync_tb_attributes(detach_on_offline=True):
 	detached_list = []
 	if host_name:
 		host_doc = frappe.get_doc("USC Sorter Host", host_name)
+		next_status = host_doc.status
 		# Respect manually Disabled hosts unless explicitly re-enabled
 		if host_doc.status != "Disabled":
-			host_doc.status = host_status
-		if is_online:
-			host_doc.last_seen = seen_at
-		host_doc.save(ignore_permissions=True)
+			next_status = host_status
 
-		if not is_online and frappe.utils.sbool(detach_on_offline):
-			stale_containers = frappe.get_all(
-				"USC Container",
-				filters={"current_host": host_name},
-				pluck="name",
-			)
-			for cname in stale_containers:
+		ws_name = host_doc.workstation
+		if ws_name and not frappe.db.exists("Workstation", ws_name):
+			# Self-heal missing Workstation link if the host type exists, otherwise avoid save() 417
+			if frappe.db.exists("Workstation Type", "USC Sorter Host"):
+				ws = frappe.get_doc(
+					{
+						"doctype": "Workstation",
+						"workstation_name": ws_name,
+						"workstation_type": "USC Sorter Host",
+					}
+				)
+				ws.insert()
+			else:
+				updates = {"status": next_status}
+				if is_online:
+					updates["last_seen"] = seen_at
 				frappe.db.set_value(
-					"USC Container",
-					cname,
-					"current_host",
-					None,
+					"USC Sorter Host",
+					host_name,
+					updates,
 					update_modified=False,
 				)
-				detached_list.append(cname)
+				host_doc = None
+
+		if host_doc is not None:
+			host_doc.status = next_status
+			if is_online:
+				host_doc.last_seen = seen_at
+			host_doc.save()
 
 	created_list = []
 	updated_list = []
@@ -480,7 +409,6 @@ def get_sorter_hosts():
 		"USC Sorter Host",
 		fields=["name", "workstation", "status", "warehouse"],
 		order_by="modified desc",
-		ignore_permissions=True,
 	)
 
 	return [
@@ -503,7 +431,6 @@ def get_containers_for_host(host_name):
 		filters={"current_host": host_name},
 		fields=["name", "udid", "item_code", "item_name", "current_host", "warehouse", "last_seen"],
 		order_by="udid asc",
-		ignore_permissions=True,
 	)
 	for row in containers:
 		if not row.get("udid"):
@@ -759,7 +686,7 @@ def _apply_associated_list(items_list):
 
 		doc.item_code = item_code
 		doc.last_seen = seen_at
-		doc.save(ignore_permissions=True)
+		doc.save()
 		applied.append({"udid": udid, "item_code": item_code})
 
 	return applied, skipped
@@ -870,7 +797,6 @@ def _get_host_association_list(host_name):
 		filters={"current_host": host_name, "disabled": 0},
 		fields=["name", "udid", "item_code"],
 		order_by="udid asc",
-		ignore_permissions=True,
 	)
 	assoc = []
 	for r in rows:
@@ -944,7 +870,7 @@ def unassociate_containers(udids):
 		doc.item_code = None
 		if doc.meta.has_field("item_name"):
 			doc.item_name = None
-		doc.save(ignore_permissions=True)
+		doc.save()
 		updated.append(udid)
 
 	frappe.db.commit()
@@ -1013,7 +939,7 @@ def _clone_stock_entry_with_rows(source_se, rows, submit_doc=False):
 			row_dict.pop(field, None)
 		new_se.append("items", row_dict)
 
-	new_se.insert(ignore_permissions=True)
+	new_se.insert()
 	if submit_doc:
 		new_se.submit()
 	return new_se
@@ -1086,7 +1012,7 @@ def _handle_stock_rpc(method, params):
 	submitted_se = _clone_stock_entry_with_rows(se, confirmed_rows, submit_doc=True)
 	remaining_se = _clone_stock_entry_with_rows(se, remaining_rows, submit_doc=False)
 
-	frappe.delete_doc("Stock Entry", se.name, ignore_permissions=True, force=True)
+	frappe.delete_doc("Stock Entry", se.name, force=True)
 
 	snapshot.update(
 		{
@@ -1157,7 +1083,7 @@ def submit_partial_stock_entry(
 		remaining_se = _clone_stock_entry_with_rows(se, remaining_rows, submit_doc=False)
 		remaining_name = remaining_se.name
 
-	frappe.delete_doc("Stock Entry", se.name, ignore_permissions=True, force=True)
+	frappe.delete_doc("Stock Entry", se.name, force=True)
 	frappe.db.commit()
 
 	return {
@@ -1189,7 +1115,6 @@ def get_associated_targets(item_codes, host_name=None):
 		filters=filters,
 		fields=["name", "udid", "item_code", "current_host"],
 		order_by="modified desc",
-		ignore_permissions=True,
 	)
 
 	mapping = {}
@@ -1199,3 +1124,22 @@ def get_associated_targets(item_codes, host_name=None):
 		if code and udid:
 			mapping.setdefault(code, []).append(udid)
 	return mapping
+
+def sync_host_warehouse_to_workstation(doc, method=None):
+	"""Push USC Sorter Host.warehouse to the linked Workstation when changed."""
+	if not doc.workstation:
+		return
+
+	ws_meta = frappe.get_meta("Workstation")
+	if not ws_meta.has_field("warehouse"):
+		return
+
+	current_ws_wh = frappe.db.get_value("Workstation", doc.workstation, "warehouse")
+	if current_ws_wh != doc.warehouse:
+		frappe.db.set_value(
+			"Workstation",
+			doc.workstation,
+			"warehouse",
+			doc.warehouse,
+			update_modified=False,
+		)

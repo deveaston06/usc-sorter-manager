@@ -53,7 +53,7 @@ frappe.pages["led-rpc-test"].on_page_load = function (wrapper) {
 					<button class="btn btn-primary" id="btn-test-leds">
 						Test LEDs (<code>testleds</code>)
 					</button>
-					<button class="btn btn-warning" id="btn-toggle-all-psa">
+					<button class="btn btn-warning" id="btn-all-tiny-psa">
 						Toggle All PSA (<code>alltinypsa</code>)
 					</button>
 				</div>
@@ -245,17 +245,6 @@ frappe.pages["led-rpc-test"].on_page_load = function (wrapper) {
 			return;
 		}
 		await dispatchRpc("testleds", { targets: targets });
-	});
-
-	$root.find("#btn-toggle-all-psa").on("click", async function () {
-		state.allPsaActive = !state.allPsaActive;
-		const drawerAddr = ($root.find("#usc-drawer-addr").val() || "").trim();
-		const params = {};
-		if (drawerAddr) {
-			params.drawer_addr = drawerAddr;
-		}
-		params.enabled = state.allPsaActive;
-		await dispatchRpc("toggleallpsa", params);
 	});
 
 	loadHosts();

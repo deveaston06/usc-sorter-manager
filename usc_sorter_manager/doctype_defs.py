@@ -34,7 +34,6 @@ USC_SORTER_HOST = {
 			"unique": 1,
 			"set_only_once": 1,
 			"in_list_view": 1,
-			"in_standard_filter": 1,
 			"description": _('Must be a Workstation with Workstation Type "USC Sorter Host".'),
 			"link_filters": '[["Workstation", "workstation_type", "=" , "USC Sorter Host"]]',
 		},
@@ -52,6 +51,8 @@ USC_SORTER_HOST = {
 			"label": "Warehouse",
 			"fieldtype": "Link",
 			"options": "Warehouse",
+			"in_list_view": 1,
+			"in_standard_filter": 1,
 		},
 		# Connection info (written by the device API)
 		{"fieldname": "connection_section", "label": "Connection", "fieldtype": "Section Break"},
@@ -71,9 +72,9 @@ USC_CONTAINER = {
 	"module": MODULE,
 	"custom": 1,
 	"autoname": "field:udid",
-	"title_field": "container_label",
+	"title_field": "udid",
 	"show_title_field_in_link": 1,
-	"search_fields": "container_label,item_code",
+	"search_fields": "udid,item_code,item_name",
 	"track_changes": 1,
 	"sort_field": "modified",
 	"sort_order": "DESC",
@@ -92,8 +93,6 @@ USC_CONTAINER = {
 			"label": "Associated Item Code",
 			"fieldtype": "Link",
 			"options": "Item",
-			"in_list_view": 1,
-			"in_standard_filter": 1,
 		},
 		{
 			"fieldname": "item_name",
@@ -102,6 +101,7 @@ USC_CONTAINER = {
 			"fetch_from": "item_code.item_name",
 			"read_only": 1,
 			"in_list_view": 1,
+			"in_standard_filter": 1,
 		},
 		{"fieldname": "location_section", "label": "Location", "fieldtype": "Section Break"},
 		# Containers are hot-pluggable, so this is only "where it was last seen", not ownership.
@@ -121,6 +121,7 @@ USC_CONTAINER = {
 			"options": "Warehouse",
 			"fetch_from": "current_host.warehouse",
 			"read_only": 1,
+			"in_list_view": 1,
 		},
 		{
 			"fieldname": "last_seen",
@@ -159,21 +160,21 @@ USC_SORTER_SETTINGS = {
 			"label": "ERPNext URL",
 			"fieldtype": "Data",
 			"read_only": 1,
-			"description": "This should be your ERPNext Website URL. Copy and paste this into your Thingsboard Customer (not User) Server Attributes, naming it \"ERPNext URL\".",
+			"description": "This should be your ERPNext Website URL. Copy and paste this into your Thingsboard Customer details (not User) > Attributes, naming it \"ERPNext URL\".",
 		},
 		{
 			"fieldname": "erpnext_api_key",
 			"label": "ERPNext API Key",
 			"fieldtype": "Data",
 			"read_only": 1,
-			"description": "Read-only generated API Key for USC Sorter Ingest. Copy and paste this into your Thingsboard Customer (not User) Server Attributes, naming it \"ERPNext API Key\".",
+			"description": "Read-only generated API Key for USC Sorter Ingest. Copy and paste this into your Thingsboard Customer details (not User) > Attributes, naming it \"ERPNext API Key\".",
 		},
 		{
 			"fieldname": "erpnext_api_secret",
 			"label": "ERPNext API Secret",
 			"fieldtype": "Data",
 			"read_only": 1,
-			"description": "Read-only generated API Secret for USC Sorter Ingest. Copy and paste this into your Thingsboard Customer (not User) Server Attributes, naming it \"ERPNext API Secret\".",
+			"description": "Read-only generated API Secret for USC Sorter Ingest. Copy and paste this into your Thingsboard Customer details (not User) > Attributes, naming it \"ERPNext API Secret\".",
 		},
 	],
 	"permissions": [
@@ -246,6 +247,14 @@ NAV_ITEMS = [
 		"doc_view": "List",
 		"color": "Grey",
 		"icon": "box",
+	},
+	{
+		"label": "Workstation",
+		"target_type": "DocType",
+		"link_to": "Workstation",
+		"doc_view": "List",
+		"color": "Grey",
+		"icon": "lamp-desk"
 	},
 	{
 		"label": "Stock Entries",
