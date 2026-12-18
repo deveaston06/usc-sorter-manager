@@ -89,7 +89,7 @@ USC_CONTAINER = {
 		},
 		{
 			"fieldname": "item_code",
-			"label": "Item",
+			"label": "Associated Item Code",
 			"fieldtype": "Link",
 			"options": "Item",
 			"in_list_view": 1,
@@ -97,7 +97,7 @@ USC_CONTAINER = {
 		},
 		{
 			"fieldname": "item_name",
-			"label": "Item Name",
+			"label": "Associated Item Name",
 			"fieldtype": "Data",
 			"fetch_from": "item_code.item_name",
 			"read_only": 1,
@@ -218,15 +218,50 @@ PAGES = [
 ]
 
 NAV_ITEMS = [
-	{"label": "USC Dashboard", "target_type": "Page", "link_to": "usc-dashboard", "color": "Blue"},
-	{"label": "LED RPC Testing", "target_type": "Page", "link_to": "led-rpc-test", "color": "Blue"},
-	{"label": "USC Device Claim", "target_type": "Page", "link_to": "device-claim", "color": "Blue"},
+	{
+		"label": "USC Dashboard",
+		"target_type": "Page",
+		"link_to": "usc-dashboard",
+		"color": "Blue",
+		"icon": "layout-dashboard",
+	},
+	{
+		"label": "LED RPC Testing",
+		"target_type": "Page",
+		"link_to": "led-rpc-test",
+		"color": "Blue",
+		"icon": "lightbulb",
+	},
+	{
+		"label": "USC Device Claim",
+		"target_type": "Page",
+		"link_to": "device-claim",
+		"color": "Blue",
+		"icon": "cpu",
+	},
+	{
+		"label": "Items",
+		"target_type": "DocType",
+		"link_to": "Item",
+		"doc_view": "List",
+		"color": "Grey",
+		"icon": "box",
+	},
+	{
+		"label": "Stock Entries",
+		"target_type": "DocType",
+		"link_to": "Stock Entry",
+		"doc_view": "List",
+		"color": "Grey",
+		"icon": "arrow-left-right",
+	},
 	{
 		"label": "USC Sorter Hosts",
 		"target_type": "DocType",
 		"link_to": "USC Sorter Host",
 		"doc_view": "List",
 		"color": "Grey",
+		"icon": "server",
 	},
 	{
 		"label": "USC Containers",
@@ -234,11 +269,13 @@ NAV_ITEMS = [
 		"link_to": "USC Container",
 		"doc_view": "List",
 		"color": "Grey",
+		"icon": "package",
 	},
 	{
 		"label": "USC Sorter Settings",
 		"target_type": "DocType",
 		"link_to": "USC Sorter Settings",
 		"color": "Grey",
+		"icon": "settings",
 	},
 ]

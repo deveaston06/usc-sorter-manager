@@ -28,7 +28,10 @@ add_to_apps_screen = [
 app_include_js = [
 	"/assets/usc_sorter_manager/js/usc_sorter_host.js",
 	"/assets/usc_sorter_manager/js/usc_sorter_host_list.js",
-	"/assets/usc_sorter_manager/js/usc_sorter_settings.js"
+	"/assets/usc_sorter_manager/js/usc_sorter_container_list.js",
+	"/assets/usc_sorter_manager/js/usc_sorter_settings.js",
+	"/assets/usc_sorter_manager/js/item_list.js",
+	"/assets/usc_sorter_manager/js/stock_entry.js",
 ]
 
 # include js, css files in header of web template
@@ -47,7 +50,10 @@ app_include_js = [
 
 # include js in doctype views
 # doctype_js = {"USC Sorter Settings": "public/js/usc_sorter_settings.js"}
-# doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
+doctype_list_js = {
+	"Item" : "public/js/item_list.js",
+	"Stock Entry": "public/js/stock_entry.js"
+}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
 

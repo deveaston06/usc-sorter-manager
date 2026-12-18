@@ -32,14 +32,15 @@ def before_uninstall():
 	"""Removes what setup created. Deleting the doctypes deletes their data."""
 	cleanup_tb_ingest_user()
 
-	if frappe.db.exists("Workspace Sidebar", MODULE):
-		frappe.delete_doc("Workspace Sidebar", MODULE, ignore_permissions=True, force=True)
+	# Clean up the new Sidebar DocType if present, otherwise skip
+	if frappe.db.exists("DocType", "Sidebar") and frappe.db.exists("Sidebar", MODULE):
+		frappe.delete_doc("Sidebar", MODULE, ignore_permissions=True, force=True)
 	if frappe.db.exists("Workspace", WORKSPACE):
 		frappe.delete_doc("Workspace", WORKSPACE, ignore_permissions=True, force=True)
-	for spec in PAGES:
-		page_name = spec["name"]
-		if frappe.db.exists("Page", page_name):
-			frappe.delete_doc("Page", page_name, ignore_permissions=True, force=True)
+	# for spec in PAGES:
+	# 	page_name = spec["name"]
+	# 	if frappe.db.exists("Page", page_name):
+	# 		frappe.delete_doc("Page", page_name, ignore_permissions=True, force=True)
 	for name in reversed(DOCTYPES):  # container first, it links to host
 		if frappe.db.exists("DocType", name):
 			frappe.delete_doc("DocType", name, ignore_permissions=True, force=True)
@@ -49,7 +50,6 @@ def before_uninstall():
 
 def run_all():
 	"""Single entry point, also called by the dashboard's 'Run Setup' button."""
-	fix_module_def_app()
 	create_wip_stage_attribute()
 	create_workstation_type()
 	create_doctypes()
@@ -105,25 +105,26 @@ def create_doctypes():
 			doc.save(ignore_permissions=True)
 
 def create_workspace_and_sidebar():
-	"""Creates or refreshes the Workspace (and legacy Workspace Sidebar if present) from NAV_ITEMS."""
-	sidebar_items = [
-		{
-			"type": "Link",
-			"label": item["label"],
-			"link_type": item["target_type"],
-			"link_to": item["link_to"],
-		}
-		for item in NAV_ITEMS
-	]
-
-	if frappe.db.exists("DocType", "Workspace Sidebar"):
+	"""Creates or refreshes the Workspace and Sidebar from NAV_ITEMS."""
+	if frappe.db.exists("DocType", "Sidebar"):
 		try:
-			if frappe.db.exists("Workspace Sidebar", MODULE):
-				frappe.delete_doc("Workspace Sidebar", MODULE, ignore_permissions=True, force=True)
+			if frappe.db.exists("Sidebar", MODULE):
+				frappe.delete_doc("Sidebar", MODULE, ignore_permissions=True, force=True)
+
+			sidebar_items = [
+				{
+					"type": "Link",
+					"label": item["label"],
+					"link_type": item["target_type"],
+					"link_to": item["link_to"],
+					"icon": item.get("icon"),
+				}
+				for item in NAV_ITEMS
+			]
 
 			frappe.get_doc(
 				{
-					"doctype": "Workspace Sidebar",
+					"doctype": "Sidebar",
 					"title": MODULE,
 					"module": MODULE,
 					"public": 1,
@@ -131,7 +132,10 @@ def create_workspace_and_sidebar():
 				}
 			).insert(ignore_permissions=True)
 		except Exception:
-			frappe.log_error(title="USC workspace sidebar creation skipped/failed", message=frappe.get_traceback())
+			frappe.log_error(
+				title="USC Sidebar creation failed",
+				message=frappe.get_traceback(),
+			)
 
 	if frappe.db.exists("Workspace", WORKSPACE):
 		frappe.delete_doc("Workspace", WORKSPACE, ignore_permissions=True, force=True)
@@ -142,7 +146,10 @@ def create_workspace_and_sidebar():
 			{
 				"id": "usc_header",
 				"type": "header",
-				"data": {"text": '<span class="h4"><b>USC Sorter Manager</b></span>', "col": 12},
+				"data": {
+					"text": '<span class="h4"><b>USC Sorter Manager</b></span>',
+					"col": 12,
+				},
 			}
 		]
 
@@ -181,11 +188,13 @@ def create_workspace_and_sidebar():
 			}
 		).insert(ignore_permissions=True)
 	except Exception:
-		frappe.log_error(title="USC workspace creation failed", message=frappe.get_traceback())
+		frappe.log_error( title="USC workspace creation failed", message=frappe.get_traceback())
 
-def fix_module_def_app():
-	if frappe.db.exists("Module Def", MODULE):
-		frappe.db.set_value("Module Def", MODULE, "app_name", "erpnext")
+def _sync_role_permissions(doctype, role, flags, permlevel=0):
+	add_permission(doctype, role, permlevel=permlevel)
+	for prop, val in flags.items():
+		update_permission_property(doctype, role, permlevel, prop, val)
+	frappe.clear_cache(doctype=doctype)
 
 
 def create_tb_ingest_user():
@@ -226,13 +235,8 @@ def create_tb_ingest_user():
 	if dirty:
 		user.save(ignore_permissions=True)
 
-	target_doctype = "USC Container"
-
-	# Ensure the role has a base permission row on "USC Container"
-	add_permission(target_doctype, INGEST_ROLE_NAME, permlevel=0)
-
-	# Explicitly set only read & write; disable create/delete/submit/etc.
-	flags = {
+	# Keep USC Container locked to read/write only
+	container_flags = {
 		"read": 1,
 		"write": 1,
 		"create": 0,
@@ -247,11 +251,19 @@ def create_tb_ingest_user():
 		"print": 0,
 		"email": 0,
 	}
+	_sync_role_permissions("USC Container", INGEST_ROLE_NAME, container_flags)
 
-	for prop, val in flags.items():
-		update_permission_property(target_doctype, INGEST_ROLE_NAME, 0, prop, val)
-
-	frappe.clear_cache(doctype=target_doctype)
+	# Allow Stock Entry create, edit (write), and submit for partial split/submission
+	stock_entry_flags = {
+		"read": 1,
+		"write": 1,
+		"create": 1,
+		"submit": 1,
+		"cancel": 0,
+		"amend": 0,
+		"delete": 0,
+	}
+	_sync_role_permissions("Stock Entry", INGEST_ROLE_NAME, stock_entry_flags)
 
 	if not user.api_key or not api_secret:
 		frappe.throw("API Key or API Secret is missing.")
