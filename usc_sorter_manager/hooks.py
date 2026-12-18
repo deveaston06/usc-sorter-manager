@@ -16,7 +16,7 @@ add_to_apps_screen = [
 		"name": "usc_sorter_manager",
 		"logo": "/assets/usc_sorter_manager/usc-logo.png",
 		"title": "USC Sorter Manager",
-		"route": "/desk/usc_sorter_manager",
+		"route": "/desk/usc-sorter-manager",
 	}
 ]
 

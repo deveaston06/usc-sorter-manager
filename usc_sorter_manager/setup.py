@@ -32,21 +32,30 @@ def before_uninstall():
 	"""Removes what setup created. Deleting the doctypes deletes their data."""
 	cleanup_tb_ingest_user()
 
-	# Clean up the new Sidebar DocType if present, otherwise skip
 	if frappe.db.exists("DocType", "Sidebar") and frappe.db.exists("Sidebar", MODULE):
 		frappe.delete_doc("Sidebar", MODULE, ignore_permissions=True, force=True)
+
 	if frappe.db.exists("Workspace", WORKSPACE):
 		frappe.delete_doc("Workspace", WORKSPACE, ignore_permissions=True, force=True)
-	# for spec in PAGES:
-	# 	page_name = spec["name"]
-	# 	if frappe.db.exists("Page", page_name):
-	# 		frappe.delete_doc("Page", page_name, ignore_permissions=True, force=True)
-	for name in reversed(DOCTYPES):  # container first, it links to host
+
+	# Only attempt manual Page deletion in developer_mode; Frappe handles app pages on uninstall.
+	if frappe.utils.cint(frappe.conf.get("developer_mode")):
+		for spec in PAGES:
+			page_name = spec["name"]
+			if frappe.db.exists("Page", page_name):
+				std = frappe.db.get_value("Page", page_name, "standard")
+				if std != "Yes":
+					frappe.delete_doc("Page", page_name, ignore_permissions=True, force=True)
+
+	for spec in reversed(DOCTYPES):  # container first, it links to host
+		name = spec["name"]
 		if frappe.db.exists("DocType", name):
 			frappe.delete_doc("DocType", name, ignore_permissions=True, force=True)
+
 	if frappe.db.exists("Module Def", MODULE):
 		frappe.delete_doc("Module Def", MODULE, ignore_permissions=True, force=True)
 
+	frappe.db.commit()
 
 def run_all():
 	"""Single entry point, also called by the dashboard's 'Run Setup' button."""
