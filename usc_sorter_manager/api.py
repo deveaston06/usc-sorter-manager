@@ -8,8 +8,6 @@ import requests
 from frappe import _
 from frappe.utils import now_datetime
 
-from usc_sorter_manager.setup import create_wip_stage_attribute
-
 
 def get_sorter_settings():
     doc = frappe.get_single("USC Sorter Settings")
@@ -32,6 +30,29 @@ def _tb_client_config(tb_url=None):
         "X-Authorization": f"ApiKey {cfg['api_key']}",
     }
     return base_url, headers
+
+@frappe.whitelist()
+def test_tb_settings(tb_url=None):
+    base_url, headers = _tb_client_config(tb_url=tb_url)
+
+    res = requests.get(
+        f"{base_url}/api/auth/user",
+        headers=headers,
+        timeout=10,
+    )
+    if res.status_code != 200:
+        frappe.throw(
+            _("ThingsBoard authentication failed ({0}): {1}").format(res.status_code, res.text)
+        )
+
+    user_info = res.json()
+    return {
+        "ok": True,
+        "detail": _("Authenticated as {0} (authority: {1})").format(
+            user_info.get("email") or "API Key User",
+            user_info.get("authority") or "Unknown",
+        ),
+    }
 
 def validate_host_workstation_type(doc, method=None):
 	wtype = frappe.db.get_value("Workstation", doc.workstation, "workstation_type")
@@ -140,7 +161,13 @@ def _resolve_sorter_host(device_name):
 	return frappe.db.get_value("USC Sorter Host", {"workstation": device_name}, "name")
 
 
-def _upsert_container(udid, host_name, seen_at):
+def _get_host_warehouse(host_name):
+	if not host_name or not frappe.db.exists("USC Sorter Host", host_name):
+		return None
+	return frappe.db.get_value("USC Sorter Host", host_name, "warehouse")
+
+
+def _upsert_container(udid, host_name, seen_at, warehouse=None):
 	created = False
 
 	if frappe.db.exists("USC Container", udid):
@@ -152,6 +179,9 @@ def _upsert_container(udid, host_name, seen_at):
 
 	if host_name:
 		doc.current_host = host_name
+		doc.warehouse = warehouse
+	elif doc.meta.has_field("warehouse") and not doc.current_host:
+		doc.warehouse = None
 
 	doc.last_seen = seen_at
 
@@ -229,49 +259,15 @@ def sync_tb_attributes(detach_on_offline=True):
 	seen_at = now_datetime()
 	host_name = _resolve_sorter_host(device_name)
 	host_status, is_online = _resolve_host_status(event_type, attributes)
-
-	detached_list = []
-	if host_name:
-		host_doc = frappe.get_doc("USC Sorter Host", host_name)
-		next_status = host_doc.status
-		# Respect manually Disabled hosts unless explicitly re-enabled
-		if host_doc.status != "Disabled":
-			next_status = host_status
-
-		ws_name = host_doc.workstation
-		if ws_name and not frappe.db.exists("Workstation", ws_name):
-			# Self-heal missing Workstation link if the host type exists, otherwise avoid save() 417
-			if frappe.db.exists("Workstation Type", "USC Sorter Host"):
-				ws = frappe.get_doc(
-					{
-						"doctype": "Workstation",
-						"workstation_name": ws_name,
-						"workstation_type": "USC Sorter Host",
-					}
-				)
-				ws.insert()
-			else:
-				updates = {"status": next_status}
-				if is_online:
-					updates["last_seen"] = seen_at
-				frappe.db.set_value(
-					"USC Sorter Host",
-					host_name,
-					updates,
-					update_modified=False,
-				)
-				host_doc = None
-
-		if host_doc is not None:
-			host_doc.status = next_status
-			if is_online:
-				host_doc.last_seen = seen_at
-			host_doc.save()
-
+	host_warehouse = _get_host_warehouse(host_name) if (host_name and is_online) else None
 	created_list = []
 	updated_list = []
+	detached_list = []
+	previous_hosts = set()
+	should_sync_shared = False
 
 	if "containers" in attributes:
+		should_sync_shared = True
 		raw_containers = attributes.get("containers", "")
 		if isinstance(raw_containers, list):
 			udids = [str(x).strip() for x in raw_containers if str(x).strip()]
@@ -280,18 +276,62 @@ def sync_tb_attributes(detach_on_offline=True):
 		else:
 			udids = []
 
+		reported_set = set(udids)
+		active_host = host_name if is_online else None
+
 		for udid in udids:
+			prev_host = (
+				frappe.db.get_value("USC Container", udid, "current_host")
+				if frappe.db.exists("USC Container", udid)
+				else None
+			)
+			if prev_host and prev_host != active_host:
+				previous_hosts.add(prev_host)
+
 			doc_name, was_created = _upsert_container(
 				udid=udid,
-				host_name=host_name if is_online else None,
+				host_name=active_host,
 				seen_at=seen_at,
+				warehouse=host_warehouse,
 			)
 			if was_created:
 				created_list.append(doc_name)
 			else:
 				updated_list.append(doc_name)
 
+		if host_name and frappe.utils.sbool(detach_on_offline):
+			host_containers = frappe.get_all(
+				"USC Container",
+				filters={"current_host": host_name},
+				fields=["name", "udid"],
+			)
+			for row in host_containers:
+				cname = row.get("name")
+				udid = (row.get("udid") or cname or "").strip()
+				if not is_online or udid not in reported_set:
+					frappe.db.set_value(
+						"USC Container",
+						cname,
+						{"current_host": None, "warehouse": None},
+						update_modified=False,
+					)
+					detached_list.append(cname)
+
 	frappe.db.commit()
+
+	shared_sync = None
+	if should_sync_shared and host_name:
+		hosts_to_sync = [host_name] + [h for h in sorted(previous_hosts) if h != host_name]
+		shared_sync = {}
+		for target_host in hosts_to_sync:
+			try:
+				shared_sync[target_host] = sync_association_to_tb_shared_attributes(target_host)
+			except Exception as exc:
+				frappe.log_error(
+					title="USC Sorter Telemetry Shared Sync Error",
+					message=frappe.get_traceback(),
+				)
+				shared_sync[target_host] = {"error": str(exc)}
 
 	return {
 		"status": "ok",
@@ -302,6 +342,7 @@ def sync_tb_attributes(detach_on_offline=True):
 		"created": created_list,
 		"updated": updated_list,
 		"detached": detached_list,
+		"shared_sync": shared_sync,
 	}
 
 def _tb_reclaim_device(device_name: str, tb_url=None):
@@ -586,16 +627,24 @@ def send_sorter_rpc(
 	retry_delay=3,
 	max_retries=10,
 	_attempt=0,
+	auto_split=True,
 ):
-	"""Serialized per-host RPC sender. Queues bursts instead of overlapping on one ESP32."""
+	"""Serialized per-host RPC sender. Splits draft Stock Entry only when partial items remain."""
 	if not host_name:
 		frappe.throw(_("host_name is required."))
 
 	if isinstance(params, str):
 		params = frappe.parse_json(params)
+	params = dict(params or {})
 
 	attempt = int(_attempt or 0)
 	max_retries = int(max_retries or 0)
+	should_split = frappe.utils.sbool(auto_split)
+
+	split_stock_entry = params.get("split_stock_entry")
+	source_stock_entry = params.get("source_stock_entry")
+	original_kept_as_draft = bool(params.get("original_kept_as_draft"))
+
 	token = _acquire_host_rpc_lock(host_name, ttl_seconds=int(lock_ttl))
 
 	if not token:
@@ -612,12 +661,13 @@ def send_sorter_rpc(
 			job_name=f"usc-rpc-{host_name}-{method}-{attempt + 1}",
 			host_name=host_name,
 			method=method,
-			params=params or {},
+			params=params,
 			timeout=timeout,
 			lock_ttl=lock_ttl,
 			retry_delay=retry_delay,
 			max_retries=max_retries,
 			_attempt=attempt + 1,
+			auto_split=False,
 			at_front=False,
 		)
 		return {
@@ -626,19 +676,119 @@ def send_sorter_rpc(
 			"method": method,
 			"attempt": attempt + 1,
 			"retry_in_seconds": delay,
+			"stock_entry": params.get("stock_entry"),
+			"split_stock_entry": split_stock_entry,
+			"source_stock_entry": source_stock_entry,
+			"original_kept_as_draft": original_kept_as_draft,
 		}
 
 	try:
+		if (
+			attempt == 0
+			and should_split
+			and (method or "").strip().lower() in ("pick", "place")
+			and not params.get("_already_split")
+		):
+			source_name = (params.get("stock_entry") or "").strip()
+			if source_name and frappe.db.exists("Stock Entry", source_name):
+				target_name, kept_source_name, kept_draft, did_split = _split_stock_entry_for_dispatch(
+					source_name, params.get("list") or []
+				)
+				source_stock_entry = kept_source_name or source_name
+				split_stock_entry = target_name if did_split else None
+				original_kept_as_draft = kept_draft
+				params["source_stock_entry"] = source_stock_entry
+				params["split_stock_entry"] = split_stock_entry
+				params["original_kept_as_draft"] = original_kept_as_draft
+				params["stock_entry"] = target_name
+				params["_already_split"] = True
+
 		result = _dispatch_sorter_rpc_now(
 			host_name=host_name,
 			method=method,
-			params=params or {},
+			params=params,
 			timeout=int(timeout),
 		)
 		result["attempt"] = attempt
+		result["stock_entry"] = params.get("stock_entry")
+		result["split_stock_entry"] = split_stock_entry
+		result["source_stock_entry"] = source_stock_entry
+		result["original_kept_as_draft"] = original_kept_as_draft
 		return result
 	finally:
 		_release_host_rpc_lock(host_name, token)
+
+def _split_stock_entry_for_dispatch(source_stock_entry_name, items_list):
+	"""Clone matching item rows into a new Draft Stock Entry; reuse source if all items are covered."""
+	source_se = frappe.get_doc("Stock Entry", source_stock_entry_name)
+	if source_se.docstatus != 0:
+		return source_se.name, source_se.name, False, False
+
+	targeted_codes = {
+		(entry.get("item_code") or "").strip()
+		for entry in (items_list or [])
+		if isinstance(entry, dict) and (entry.get("item_code") or "").strip()
+	}
+	if not targeted_codes:
+		return source_se.name, source_se.name, False, False
+
+	source_codes = {
+		(row.item_code or "").strip()
+		for row in source_se.items
+		if (row.item_code or "").strip()
+	}
+	split_rows = [row for row in source_se.items if (row.item_code or "").strip() in targeted_codes]
+	remaining_rows = [
+		row for row in source_se.items if (row.item_code or "").strip() not in targeted_codes
+	]
+
+	if not split_rows:
+		return source_se.name, source_se.name, False, False
+
+	# Full coverage: keep the existing draft Stock Entry as-is without duplicating or deleting.
+	if source_codes and source_codes.issubset(targeted_codes) and not remaining_rows:
+		return source_se.name, source_se.name, True, False
+
+	split_se = _clone_stock_entry_with_rows(source_se, split_rows, submit_doc=False)
+
+	original_kept_as_draft = False
+	if remaining_rows:
+		strip_fields = {
+			"name",
+			"owner",
+			"creation",
+			"modified",
+			"modified_by",
+			"docstatus",
+			"parent",
+			"parentfield",
+			"parenttype",
+			"idx",
+		}
+		source_se.set("items", [])
+		for row in remaining_rows:
+			row_dict = row.as_dict() if hasattr(row, "as_dict") else dict(row)
+			for field in strip_fields:
+				row_dict.pop(field, None)
+			source_se.append("items", row_dict)
+		source_se.save(ignore_permissions=True)
+		original_kept_as_draft = True
+	else:
+		frappe.delete_doc("Stock Entry", source_se.name, force=True, ignore_permissions=True)
+
+	frappe.cache().set_value(
+		f"usc_sorter:split_map:{source_stock_entry_name}",
+		split_se.name,
+		expires_in_sec=86400,
+	)
+
+	frappe.db.commit()
+	return (
+		split_se.name,
+		source_se.name if original_kept_as_draft else None,
+		original_kept_as_draft,
+		True,
+	)
 
 @frappe.whitelist()
 def request_associate(host_name, item_codes):
@@ -782,6 +932,47 @@ def handle_tb_rpc():
 			result = _handle_stock_rpc(method, params)
 			frappe.db.commit()
 
+			affected_names = list(
+				dict.fromkeys(
+					n
+					for n in (
+						result.get("source_stock_entry"),
+						result.get("stock_entry"),
+						result.get("submitted_stock_entry"),
+						result.get("remaining_stock_entry"),
+						params.get("stock_entry"),
+					)
+					if n
+				)
+			)
+
+			event_payload = {
+				"method": method,
+				"status": result.get("status"),
+				"stock_entry": result.get("stock_entry") or params.get("stock_entry"),
+				"source_stock_entry": result.get("source_stock_entry"),
+				"submitted_stock_entry": result.get("submitted_stock_entry"),
+				"remaining_stock_entry": result.get("remaining_stock_entry"),
+				"affected_stock_entries": affected_names,
+			}
+
+			# Doc room (works when client subscribes to Stock Entry doc updates)
+			for se_name in affected_names:
+				frappe.publish_realtime(
+					event="usc_sorter_stock_rpc_updated",
+					message={**event_payload, "target_stock_entry": se_name},
+					doctype="Stock Entry",
+					docname=se_name,
+					after_commit=True,
+				)
+
+			# Site-wide fallback (catches users on the form even if ToDo/doc-room isn't joined)
+			frappe.publish_realtime(
+				event="usc_sorter_stock_rpc_updated",
+				message=event_payload,
+				after_commit=True,
+			)
+
 		_store_rpc_dedup_result(device_name, method, params, result, ttl_seconds=300)
 		return result
 	except Exception:
@@ -912,6 +1103,83 @@ def _normalize_confirmed_list(items_list):
 	return confirmed
 
 
+def _copy_stock_entry_assignments(source_name, target_name):
+	"""Copy open ToDo assignments from source Stock Entry to cloned Stock Entry."""
+	todos = frappe.get_all(
+		"ToDo",
+		filters={
+			"reference_type": "Stock Entry",
+			"reference_name": source_name,
+			"status": ("!=", "Cancelled"),
+		},
+		fields=["allocated_to", "assigned_by", "description", "priority", "date", "status"],
+	)
+	if not todos:
+		return
+
+	assignees = []
+	seen = set()
+	for t in todos:
+		user = (t.get("allocated_to") or "").strip()
+		if user and user not in seen:
+			seen.add(user)
+			assignees.append(user)
+
+	if not assignees:
+		return
+
+	first = todos[0]
+	try:
+		from frappe.desk.form.assign_to import add as add_assignment
+
+		add_assignment(
+			{
+				"doctype": "Stock Entry",
+				"name": target_name,
+				"assign_to": assignees,
+				"assigned_by": first.get("assigned_by") or frappe.session.user,
+				"description": first.get("description") or "",
+				"priority": first.get("priority") or "Medium",
+				"date": first.get("date"),
+				"bulk_assign": True,
+				"re_assign": True,
+			}
+		)
+	except Exception:
+		frappe.log_error(
+			title="USC Sorter Assignment Copy Fallback",
+			message=frappe.get_traceback(),
+		)
+		for t in todos:
+			user = (t.get("allocated_to") or "").strip()
+			if not user:
+				continue
+			exists = frappe.db.exists(
+				"ToDo",
+				{
+					"reference_type": "Stock Entry",
+					"reference_name": target_name,
+					"allocated_to": user,
+					"status": ("!=", "Cancelled"),
+				},
+			)
+			if exists:
+				continue
+			frappe.get_doc(
+				{
+					"doctype": "ToDo",
+					"allocated_to": user,
+					"assigned_by": t.get("assigned_by") or frappe.session.user,
+					"reference_type": "Stock Entry",
+					"reference_name": target_name,
+					"description": t.get("description") or f"Stock Entry {target_name}",
+					"priority": t.get("priority") or "Medium",
+					"date": t.get("date"),
+					"status": "Open",
+				}
+			).insert(ignore_permissions=True)
+
+
 def _clone_stock_entry_with_rows(source_se, rows, submit_doc=False):
 	"""Create a new Stock Entry from source_se containing only the specified item rows."""
 	if not rows:
@@ -931,6 +1199,7 @@ def _clone_stock_entry_with_rows(source_se, rows, submit_doc=False):
 		"parentfield",
 		"parenttype",
 		"idx",
+		"_assign",
 	}
 
 	for row in rows:
@@ -940,16 +1209,31 @@ def _clone_stock_entry_with_rows(source_se, rows, submit_doc=False):
 		new_se.append("items", row_dict)
 
 	new_se.insert()
+	_copy_stock_entry_assignments(source_se.name, new_se.name)
+
 	if submit_doc:
 		new_se.submit()
 	return new_se
 
 
 def _handle_stock_rpc(method, params):
-	"""Reconcile picked/placed RPCs; full match submits, partial splits into submitted + draft."""
-	stock_entry_name = (params.get("stock_entry") or "").strip()
+	"""Reconcile picked/placed RPCs against the dispatched (split) Stock Entry and submit on match."""
+	raw_name = (params.get("stock_entry") or "").strip()
+	stock_entry_name = raw_name
+
 	if not stock_entry_name or not frappe.db.exists("Stock Entry", stock_entry_name):
-		frappe.throw(_("Unknown Stock Entry: {0}").format(stock_entry_name))
+		mapped_name = (
+			(params.get("split_stock_entry") or "").strip()
+			or (frappe.cache().get_value(f"usc_sorter:split_map:{raw_name}") or "")
+		)
+		if isinstance(mapped_name, bytes):
+			mapped_name = mapped_name.decode("utf-8", errors="replace")
+		mapped_name = str(mapped_name).strip()
+
+		if mapped_name and frappe.db.exists("Stock Entry", mapped_name):
+			stock_entry_name = mapped_name
+		else:
+			frappe.throw(_("Unknown Stock Entry: {0}").format(raw_name))
 
 	se = frappe.get_doc("Stock Entry", stock_entry_name)
 	confirmed = _normalize_confirmed_list(params.get("list") or [])
@@ -964,6 +1248,8 @@ def _handle_stock_rpc(method, params):
 	cache_key = f"usc_sorter:rpc_ack:{method}:{stock_entry_name}"
 	snapshot = {
 		"method": method,
+		"requested_stock_entry": raw_name,
+		"resolved_stock_entry": stock_entry_name,
 		"confirmed": confirmed,
 		"confirmed_codes": sorted(confirmed_codes),
 		"missing_codes": missing_codes,
@@ -975,6 +1261,7 @@ def _handle_stock_rpc(method, params):
 		return {
 			"status": "already_processed",
 			"stock_entry": stock_entry_name,
+			"requested_stock_entry": raw_name,
 			"docstatus": se.docstatus,
 			"missing_codes": missing_codes,
 			"extra_codes": extra_codes,
@@ -984,6 +1271,7 @@ def _handle_stock_rpc(method, params):
 		return {
 			"status": "partial_hold",
 			"stock_entry": stock_entry_name,
+			"requested_stock_entry": raw_name,
 			"confirmed_count": len(confirmed),
 			"missing_codes": missing_codes,
 			"extra_codes": extra_codes,
@@ -995,6 +1283,7 @@ def _handle_stock_rpc(method, params):
 		return {
 			"status": "submitted",
 			"stock_entry": stock_entry_name,
+			"requested_stock_entry": raw_name,
 			"confirmed_count": len(confirmed),
 		}
 
@@ -1005,20 +1294,38 @@ def _handle_stock_rpc(method, params):
 		return {
 			"status": "partial_hold",
 			"stock_entry": stock_entry_name,
+			"requested_stock_entry": raw_name,
 			"missing_codes": missing_codes,
 			"extra_codes": extra_codes,
 		}
 
 	submitted_se = _clone_stock_entry_with_rows(se, confirmed_rows, submit_doc=True)
-	remaining_se = _clone_stock_entry_with_rows(se, remaining_rows, submit_doc=False)
 
-	frappe.delete_doc("Stock Entry", se.name, force=True)
+	strip_fields = {
+		"name",
+		"owner",
+		"creation",
+		"modified",
+		"modified_by",
+		"docstatus",
+		"parent",
+		"parentfield",
+		"parenttype",
+		"idx",
+	}
+	se.set("items", [])
+	for row in remaining_rows:
+		row_dict = row.as_dict() if hasattr(row, "as_dict") else dict(row)
+		for field in strip_fields:
+			row_dict.pop(field, None)
+		se.append("items", row_dict)
+	se.save(ignore_permissions=True)
 
 	snapshot.update(
 		{
 			"submitted_stock_entry": submitted_se.name,
-			"remaining_stock_entry": remaining_se.name,
-			"original_deleted": stock_entry_name,
+			"remaining_stock_entry": se.name,
+			"original_deleted": False,
 		}
 	)
 	frappe.cache().set_value(cache_key, snapshot, expires_in_sec=86400)
@@ -1026,8 +1333,9 @@ def _handle_stock_rpc(method, params):
 	return {
 		"status": "split_submitted",
 		"source_stock_entry": stock_entry_name,
+		"requested_stock_entry": raw_name,
 		"submitted_stock_entry": submitted_se.name,
-		"remaining_stock_entry": remaining_se.name,
+		"remaining_stock_entry": se.name,
 		"confirmed_count": len(confirmed_rows),
 		"remaining_count": len(remaining_rows),
 		"missing_codes": missing_codes,
@@ -1098,7 +1406,7 @@ def submit_partial_stock_entry(
 
 @frappe.whitelist()
 def get_associated_targets(item_codes, host_name=None):
-	"""Map item_code -> list of active USC Container UDIDs from doctype_defs schema."""
+	"""Map item_code -> list of active USC Container UDIDs that currently sit on a host."""
 	if isinstance(item_codes, str):
 		item_codes = frappe.parse_json(item_codes)
 
@@ -1106,9 +1414,11 @@ def get_associated_targets(item_codes, host_name=None):
 	if not codes:
 		return {}
 
-	filters = {"item_code": ["in", codes], "disabled": 0}
-	if host_name:
-		filters["current_host"] = host_name
+	filters = {
+		"item_code": ["in", codes],
+		"disabled": 0,
+		"current_host": ["=", host_name] if host_name else ["is", "set"],
+	}
 
 	rows = frappe.get_all(
 		"USC Container",
@@ -1119,27 +1429,119 @@ def get_associated_targets(item_codes, host_name=None):
 
 	mapping = {}
 	for r in rows:
+		current_host = (r.get("current_host") or "").strip()
+		if not current_host:
+			continue
 		code = (r.get("item_code") or "").strip()
 		udid = (r.get("udid") or r.get("name") or "").strip()
 		if code and udid:
 			mapping.setdefault(code, []).append(udid)
 	return mapping
 
-def sync_host_warehouse_to_workstation(doc, method=None):
-	"""Push USC Sorter Host.warehouse to the linked Workstation when changed."""
+def sync_host_warehouse_to_workstation_and_container(doc, method=None):
+	"""Push USC Sorter Host.warehouse to the linked Workstation and active USC Containers."""
 	if not doc.workstation:
 		return
 
 	ws_meta = frappe.get_meta("Workstation")
-	if not ws_meta.has_field("warehouse"):
-		return
+	if ws_meta.has_field("warehouse"):
+		current_ws_wh = frappe.db.get_value("Workstation", doc.workstation, "warehouse")
+		if current_ws_wh != doc.warehouse:
+			frappe.db.set_value(
+				"Workstation",
+				doc.workstation,
+				"warehouse",
+				doc.warehouse,
+				update_modified=False,
+			)
 
-	current_ws_wh = frappe.db.get_value("Workstation", doc.workstation, "warehouse")
-	if current_ws_wh != doc.warehouse:
-		frappe.db.set_value(
-			"Workstation",
-			doc.workstation,
-			"warehouse",
-			doc.warehouse,
-			update_modified=False,
+	if frappe.db.exists("DocType", "USC Container"):
+		container_meta = frappe.get_meta("USC Container")
+		if container_meta.has_field("current_host") and container_meta.has_field("warehouse"):
+			frappe.db.set_value(
+				"USC Container",
+				{"current_host": doc.name},
+				"warehouse",
+				doc.warehouse,
+				update_modified=False,
+			)
+
+@frappe.whitelist()
+def get_hosts_for_stock_entry_rpc(warehouses=None, item_codes=None):
+	"""Return USC Sorter Hosts for the given warehouses with container match ratios."""
+	if isinstance(warehouses, str):
+		warehouses = frappe.parse_json(warehouses)
+	if isinstance(item_codes, str):
+		item_codes = frappe.parse_json(item_codes)
+
+	wh_list = [str(w).strip() for w in (warehouses or []) if str(w).strip()]
+	requested_items = {str(c).strip() for c in (item_codes or []) if str(c).strip()}
+
+	host_filters = {}
+	if wh_list:
+		host_filters["warehouse"] = ["in", wh_list]
+
+	hosts = frappe.get_all(
+		"USC Sorter Host",
+		filters=host_filters,
+		fields=["name", "workstation", "status", "warehouse"],
+		order_by="modified desc",
+	)
+	if not hosts:
+		return []
+
+	host_names = [h["name"] for h in hosts]
+	containers = frappe.get_all(
+		"USC Container",
+		filters={
+			"current_host": ["in", host_names],
+			"disabled": 0,
+		},
+		fields=["name", "udid", "current_host", "item_code"],
+		order_by="udid asc",
+	)
+
+	by_host_items = {name: set() for name in host_names}
+	by_host_targets = {name: {} for name in host_names}
+	by_host_assoc_count = {name: 0 for name in host_names}
+
+	for c in containers:
+		host_name = c.get("current_host")
+		item_code = (c.get("item_code") or "").strip()
+		udid = (c.get("udid") or c.get("name") or "").strip()
+		if not host_name or not item_code:
+			continue
+
+		by_host_assoc_count[host_name] += 1
+		by_host_items[host_name].add(item_code)
+		if udid:
+			by_host_targets[host_name].setdefault(item_code, []).append(udid)
+
+	result = []
+	for h in hosts:
+		name = h["name"]
+		host_items = by_host_items.get(name, set())
+		matched_unique = len(host_items & requested_items) if requested_items else 0
+		assoc_total = by_host_assoc_count.get(name, 0)
+
+		result.append(
+			{
+				"host_name": name,
+				"device_name": h.get("workstation") or name,
+				"warehouse": h.get("warehouse"),
+				"status": h.get("status"),
+				"matched_unique_items": matched_unique,
+				"associated_containers": assoc_total,
+				"ratio_label": f"{matched_unique}/{assoc_total}",
+				"targets_by_item": by_host_targets.get(name, {}),
+			}
 		)
+
+	result.sort(
+		key=lambda row: (
+			-row["matched_unique_items"],
+			0 if row["status"] == "Online" else 1,
+			row["host_name"],
+		)
+	)
+	return result

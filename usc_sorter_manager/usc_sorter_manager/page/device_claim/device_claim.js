@@ -38,12 +38,23 @@ frappe.pages["device-claim"].on_page_load = function (wrapper) {
 
 	form.make();
 
+	let redirect_timer = null;
+
 	page.set_primary_action("Claim Device", function () {
 		const values = form.get_values();
 		if (!values) {
 			return;
 		}
 
+		if (redirect_timer) {
+			clearTimeout(redirect_timer);
+			redirect_timer = null;
+		}
+
+		const device_name = values.device_name.trim();
+		const secret_code = values.secret_code.trim();
+
+		page.set_primary_action_label ? page.set_primary_action_label("Claiming...") : null;
 		$("#claim-status-banner").html(
 			`<div class="alert alert-info">Verifying claim code with ThingsBoard Cloud...</div>`
 		);
@@ -51,15 +62,30 @@ frappe.pages["device-claim"].on_page_load = function (wrapper) {
 		frappe.call({
 			method: "usc_sorter_manager.api.claim_device_with_code",
 			args: {
-				device_name: values.device_name.trim(),
-				secret_code: values.secret_code.trim(),
+				device_name,
+				secret_code,
 			},
 			callback: function (r) {
-				if (r.message) {
-					$("#claim-status-banner").html(
-						`<div class="alert alert-success">${frappe.utils.escape_html(r.message.message)}</div>`
-					);
+				const msg = r && r.message;
+				if (!msg) {
+					return;
 				}
+
+				const host_doc_name = msg.host || msg.host_name || device_name;
+				$("#claim-status-banner").html(
+					`<div class="alert alert-success">
+						${frappe.utils.escape_html(msg.message || __("Host claimed successfully."))}
+						<div class="small text-muted mt-1">
+							${__("Opening USC Sorter Host {0}...", [
+								frappe.utils.escape_html(host_doc_name),
+							])}
+						</div>
+					</div>`
+				);
+
+				redirect_timer = setTimeout(function () {
+					frappe.set_route("Form", "USC Sorter Host", host_doc_name);
+				}, 1000);
 			},
 			error: function () {
 				$("#claim-status-banner").html(

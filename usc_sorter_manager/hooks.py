@@ -160,7 +160,7 @@ after_migrate = "usc_sorter_manager.setup.after_migrate"
 
 doc_events = {
 	"USC Sorter Host": {
-		"on_update": "usc_sorter_manager.api.sync_host_warehouse_to_workstation",
+		"on_update": "usc_sorter_manager.api.sync_host_warehouse_to_workstation_and_container",
 	}
 }
 # commented due to it only for CRUD Events
