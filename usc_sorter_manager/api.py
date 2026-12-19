@@ -691,8 +691,13 @@ def send_sorter_rpc(
 		):
 			source_name = (params.get("stock_entry") or "").strip()
 			if source_name and frappe.db.exists("Stock Entry", source_name):
+				host_wh = params.get("host_warehouse") or _get_host_warehouse(host_name)
+				rpc_action = params.get("action") or method
 				target_name, kept_source_name, kept_draft, did_split = _split_stock_entry_for_dispatch(
-					source_name, params.get("list") or []
+					source_name,
+					params.get("list") or [],
+					action=rpc_action,
+					host_warehouse=host_wh,
 				)
 				source_stock_entry = kept_source_name or source_name
 				split_stock_entry = target_name if did_split else None
@@ -718,63 +723,81 @@ def send_sorter_rpc(
 	finally:
 		_release_host_rpc_lock(host_name, token)
 
-def _split_stock_entry_for_dispatch(source_stock_entry_name, items_list):
-	"""Clone matching item rows into a new Draft Stock Entry; reuse source if all items are covered."""
+def _row_warehouse(se, row, action):
+	if (action or "").strip().lower() == "place":
+		return (row.t_warehouse or se.to_warehouse or "").strip()
+	return (row.s_warehouse or se.from_warehouse or "").strip()
+
+
+def _split_stock_entry_for_dispatch(source_stock_entry_name, items_list, action="pick", host_warehouse=None):
+	"""Clone matching item+warehouse rows into a new Draft Stock Entry; keep mismatches in source."""
 	source_se = frappe.get_doc("Stock Entry", source_stock_entry_name)
 	if source_se.docstatus != 0:
 		return source_se.name, source_se.name, False, False
 
-	targeted_codes = {
-		(entry.get("item_code") or "").strip()
-		for entry in (items_list or [])
-		if isinstance(entry, dict) and (entry.get("item_code") or "").strip()
-	}
+	targeted_pairs = set()
+	targeted_codes = set()
+	allowed_warehouses = set()
+
+	if host_warehouse and str(host_warehouse).strip():
+		allowed_warehouses.add(str(host_warehouse).strip())
+
+	for entry in items_list or []:
+		if not isinstance(entry, dict):
+			continue
+		code = (entry.get("item_code") or "").strip()
+		if not code:
+			continue
+		wh = (entry.get("warehouse") or "").strip()
+		targeted_codes.add(code)
+		if wh:
+			allowed_warehouses.add(wh)
+			targeted_pairs.add((code, wh))
+
 	if not targeted_codes:
 		return source_se.name, source_se.name, False, False
 
-	source_codes = {
-		(row.item_code or "").strip()
-		for row in source_se.items
-		if (row.item_code or "").strip()
-	}
-	split_rows = [row for row in source_se.items if (row.item_code or "").strip() in targeted_codes]
-	remaining_rows = [
-		row for row in source_se.items if (row.item_code or "").strip() not in targeted_codes
-	]
+	def is_row_targeted(row):
+		code = (row.item_code or "").strip()
+		if code not in targeted_codes:
+			return False
+		row_wh = _row_warehouse(source_se, row, action)
+		if targeted_pairs:
+			return (code, row_wh) in targeted_pairs
+		if allowed_warehouses and row_wh:
+			return row_wh in allowed_warehouses
+		return True
+
+	split_rows = [row for row in source_se.items if is_row_targeted(row)]
+	remaining_rows = [row for row in source_se.items if not is_row_targeted(row)]
 
 	if not split_rows:
 		return source_se.name, source_se.name, False, False
 
-	# Full coverage: keep the existing draft Stock Entry as-is without duplicating or deleting.
-	if source_codes and source_codes.issubset(targeted_codes) and not remaining_rows:
+	if not remaining_rows:
 		return source_se.name, source_se.name, True, False
 
 	split_se = _clone_stock_entry_with_rows(source_se, split_rows, submit_doc=False)
 
-	original_kept_as_draft = False
-	if remaining_rows:
-		strip_fields = {
-			"name",
-			"owner",
-			"creation",
-			"modified",
-			"modified_by",
-			"docstatus",
-			"parent",
-			"parentfield",
-			"parenttype",
-			"idx",
-		}
-		source_se.set("items", [])
-		for row in remaining_rows:
-			row_dict = row.as_dict() if hasattr(row, "as_dict") else dict(row)
-			for field in strip_fields:
-				row_dict.pop(field, None)
-			source_se.append("items", row_dict)
-		source_se.save(ignore_permissions=True)
-		original_kept_as_draft = True
-	else:
-		frappe.delete_doc("Stock Entry", source_se.name, force=True, ignore_permissions=True)
+	strip_fields = {
+		"name",
+		"owner",
+		"creation",
+		"modified",
+		"modified_by",
+		"docstatus",
+		"parent",
+		"parentfield",
+		"parenttype",
+		"idx",
+	}
+	source_se.set("items", [])
+	for row in remaining_rows:
+		row_dict = row.as_dict() if hasattr(row, "as_dict") else dict(row)
+		for field in strip_fields:
+			row_dict.pop(field, None)
+		source_se.append("items", row_dict)
+	source_se.save(ignore_permissions=True)
 
 	frappe.cache().set_value(
 		f"usc_sorter:split_map:{source_stock_entry_name}",
@@ -783,12 +806,7 @@ def _split_stock_entry_for_dispatch(source_stock_entry_name, items_list):
 	)
 
 	frappe.db.commit()
-	return (
-		split_se.name,
-		source_se.name if original_kept_as_draft else None,
-		original_kept_as_draft,
-		True,
-	)
+	return split_se.name, source_se.name, True, True
 
 @frappe.whitelist()
 def request_associate(host_name, item_codes):
