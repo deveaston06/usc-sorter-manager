@@ -88,6 +88,13 @@ USC_CONTAINER = {
 			"in_list_view": 1,
 		},
 		{
+			"fieldname": "label",
+			"label": "Label",
+			"fieldtype": "Data",
+			"read_only": 1,
+			"in_list_view": 1,
+		},
+		{
 			"fieldname": "item_code",
 			"label": "Associated Item Code",
 			"fieldtype": "Link",

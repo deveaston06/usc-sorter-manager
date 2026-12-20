@@ -183,6 +183,7 @@ def _upsert_container(udid, host_name, seen_at, warehouse=None):
 	elif doc.meta.has_field("warehouse") and not doc.current_host:
 		doc.warehouse = None
 
+	doc.label = build_container_label(udid)
 	doc.last_seen = seen_at
 
 	if created:
@@ -853,6 +854,7 @@ def _apply_associated_list(items_list):
 			doc.udid = udid
 
 		doc.item_code = item_code
+		doc.label = build_container_label(udid)
 		doc.last_seen = seen_at
 		doc.save()
 		applied.append({"udid": udid, "item_code": item_code})
@@ -1563,3 +1565,25 @@ def get_hosts_for_stock_entry_rpc(warehouses=None, item_codes=None):
 		)
 	)
 	return result
+
+# Registry array mapping 5th-8th hex chars from MSB -> container chip/type label
+CONTAINER_TYPE_REGISTRY = {
+	"0085": "ATtiny85",
+}
+
+
+def build_container_label(udid: str) -> str:
+	raw = (udid or "").strip()
+	if not raw:
+		return ""
+
+	type_code = raw[4:8].upper() if len(raw) >= 8 else ""
+	chip_type = CONTAINER_TYPE_REGISTRY.get(type_code, "Other")
+
+	if len(raw) >= 10:
+		suffix = raw[-10:-2] if len(raw) > 10 else raw[-8:]
+	else:
+		suffix = raw
+	suffix = suffix.upper()
+
+	return f"{chip_type} {suffix}".strip()

@@ -283,50 +283,104 @@ function compute_dispatch_plan(frm, hosts, host_map, selected_hosts, action = nu
 	};
 }
 
-function render_host_checklist_html(hosts, default_host) {
+function render_host_checklist_html(frm, hosts, host_map, default_host, action) {
 	if (!hosts.length) {
 		return `<div class="text-muted" style="padding:10px 0;">${__(
 			"No USC Sorter Hosts match the Stock Entry warehouse(s)."
 		)}</div>`;
 	}
 
-	const rows_html = hosts
+	const rows = (frm.doc.items || []).filter((r) => r.item_code);
+
+	const cards_html = hosts
 		.map((h) => {
 			const checked =
 				h.matched_unique_items > 0 || (default_host && h.host_name === default_host)
 					? "checked"
 					: "";
 			const status_color = h.status === "Online" ? "green" : "gray";
-			const unique_count = cint(h.matched_unique_items || 0);
+			const host_wh = String(h.warehouse || "").trim();
+			const targets_by_item = h.targets_by_item || {};
+
+			const covered_entries = rows
+				.map((row) => {
+					const code = String(row.item_code).trim();
+					const row_wh = get_row_warehouse(frm, row, action);
+					if (!host_wh || row_wh !== host_wh) {
+						return null;
+					}
+					const direct_target = String(get_row_target_udid(row)).trim();
+					const mapped = targets_by_item[code];
+					const target =
+						direct_target || (Array.isArray(mapped) ? mapped[0] : mapped) || "";
+					if (!target) {
+						return null;
+					}
+					return { item_code: code, qty: flt(row.qty), target, warehouse: row_wh };
+				})
+				.filter(Boolean);
+
+			const covered_list_html = covered_entries.length
+				? `<ul class="usc-host-covered-items" style="margin:8px 0 0 26px;padding-left:16px;font-size:12px;">
+						${covered_entries
+							.map(
+								(e) => `
+									<li style="margin-bottom:3px;">
+										<strong>${frappe.utils.escape_html(e.item_code)}</strong>
+										<span class="text-muted">× ${frappe.utils.escape_html(String(e.qty))}</span>
+										<code style="margin-left:6px;font-size:11px;">${frappe.utils.escape_html(
+											e.target
+										)}</code>
+									</li>
+								`
+							)
+							.join("")}
+					</ul>`
+				: `<div class="usc-host-covered-items text-muted small" style="margin:6px 0 0 26px;">${__(
+						"No warehouse-matched Stock Entry items on this host."
+				  )}</div>`;
+
 			return `
-				<label class="usc-host-pick-row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border-color);border-radius:8px;margin-bottom:8px;cursor:pointer;">
-					<span style="display:flex;align-items:center;gap:10px;min-width:0;">
-						<input type="checkbox" class="usc-host-checkbox" value="${frappe.utils.escape_html(
-							h.host_name
-						)}" ${checked} />
-						<span>
-							<strong style="display:block;">${frappe.utils.escape_html(h.host_name)}</strong>
-							<small class="text-muted">
-								<span class="indicator-pill ${status_color}" style="margin-right:6px;">${frappe.utils.escape_html(
-									h.status || __("Unknown")
-								)}</span>
-								${frappe.utils.escape_html(h.warehouse || __("No Warehouse"))}
-							</small>
+				<div class="usc-host-pick-card" data-host="${frappe.utils.escape_html(
+					h.host_name
+				)}" style="padding:10px 12px;border:1px solid var(--border-color);border-radius:8px;margin-bottom:8px;background:var(--fg-color);">
+					<label style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;cursor:pointer;">
+						<span style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
+							<input type="checkbox" class="usc-host-checkbox" value="${frappe.utils.escape_html(
+								h.host_name
+							)}" ${checked} />
+							<span>
+								<strong style="display:block;">${frappe.utils.escape_html(h.host_name)}</strong>
+								<small class="text-muted">
+									<span class="indicator-pill ${status_color}" style="margin-right:6px;">${frappe.utils.escape_html(
+										h.status || __("Unknown")
+									)}</span>
+									${frappe.utils.escape_html(host_wh || __("No Warehouse"))}
+								</small>
+							</span>
 						</span>
-					</span>
-					<span class="badge badge-info" title="${__(
-						"Number of unique Stock Entry items on this host"
-					)}" style="font-size:12px;padding:5px 9px;">
-						${__("{0} items", [unique_count])}
-					</span>
-				</label>
+						<span style="display:flex;align-items:center;gap:6px;">
+							<span class="badge badge-primary usc-covered-pill" title="${__(
+								"Covered Stock Entry rows on this host"
+							)}">${__("{0} covered", [covered_entries.length])}</span>
+						</span>
+					</label>
+					<div class="usc-host-detail-drawer" style="display:${
+						checked ? "block" : "none"
+					};">
+						${covered_list_html}
+					</div>
+				</div>
 			`;
 		})
 		.join("");
 
 	return `
-		<div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;">
-			<small class="text-muted">${__("# of unique Stock Entry items on host")}</small>
+		<div class="usc-live-summary" style="padding:8px 12px;border-radius:8px;background:var(--subtle-fg);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;">
+			<span class="usc-live-summary-text" style="font-weight:600;"></span>
+			<span class="badge usc-live-mode-badge"></span>
+		</div>
+		<div style="margin-bottom:8px;display:flex;justify-content:flex-end;align-items:center;">
 			<span>
 				<a href="#" class="usc-select-all" style="font-size:12px;margin-right:8px;">${__(
 					"Select All"
@@ -334,201 +388,8 @@ function render_host_checklist_html(hosts, default_host) {
 				<a href="#" class="usc-clear-all" style="font-size:12px;">${__("Clear")}</a>
 			</span>
 		</div>
-		<div class="usc-host-checklist">${rows_html}</div>
+		<div class="usc-host-checklist">${cards_html}</div>
 	`;
-}
-
-function render_confirm_dispatch_html(frm, hosts, host_map, selected_hosts, label, action) {
-	const plan = compute_dispatch_plan(frm, hosts, host_map, selected_hosts, action);
-	const total_rows = plan.rows.length;
-	const unique_covered_count = plan.target_codes.size;
-	const unique_total_count = plan.all_item_codes.size;
-
-	const host_cards = selected_hosts
-		.map((host_name) => {
-			const h_info = host_map[host_name] || {};
-			const host_wh = String(h_info.warehouse || "").trim();
-			const host_targets = h_info.targets_by_item || {};
-
-			const covered_entries = plan.rows
-				.map((row) => {
-					const item_code = String(row.item_code).trim();
-					const row_wh = get_row_warehouse(frm, row, action);
-					if (!host_wh || row_wh !== host_wh) {
-						return null;
-					}
-					const direct_target = String(get_row_target_udid(row)).trim();
-					const mapped = host_targets[item_code];
-					const target =
-						direct_target || (Array.isArray(mapped) ? mapped[0] : mapped) || "";
-					if (!target) {
-						return null;
-					}
-					return {
-						item_code,
-						quantity: flt(row.qty),
-						target,
-						warehouse: row_wh,
-					};
-				})
-				.filter(Boolean);
-
-			const status_color = h_info.status === "Online" ? "green" : "gray";
-
-			const covered_html = covered_entries.length
-				? `<ul style="margin:8px 0 0 0;padding-left:18px;">
-						${covered_entries
-							.map(
-								(entry) => `
-									<li style="margin-bottom:4px;">
-										<strong>${frappe.utils.escape_html(entry.item_code)}</strong>
-										<span class="text-muted">× ${frappe.utils.escape_html(
-											String(entry.quantity)
-										)}</span>
-										<code style="margin-left:6px;font-size:11px;">${frappe.utils.escape_html(
-											entry.target
-										)}</code>
-										<span class="badge badge-light" style="margin-left:6px;font-size:10px;">
-											${frappe.utils.escape_html(entry.warehouse || __("No WH"))}
-										</span>
-									</li>
-								`
-							)
-							.join("")}
-					</ul>`
-				: `<div class="text-muted small" style="margin-top:6px;">${__(
-						"No warehouse-matched Stock Entry items covered on this host."
-				  )}</div>`;
-
-			return `
-				<div class="usc-confirm-host-card" data-host="${frappe.utils.escape_html(
-					host_name
-				)}" style="border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;margin-bottom:10px;background:var(--fg-color);">
-					<label style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;cursor:pointer;">
-						<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-							<input type="checkbox" class="usc-confirm-host-checkbox" value="${frappe.utils.escape_html(
-								host_name
-							)}" checked />
-							<strong>${frappe.utils.escape_html(host_name)}</strong>
-							<span class="indicator-pill ${status_color}">${frappe.utils.escape_html(
-								h_info.status || __("Unknown")
-							)}</span>
-							<span class="text-muted small">${frappe.utils.escape_html(
-								host_wh || __("No Warehouse")
-							)}</span>
-						</span>
-						<span class="badge badge-info">
-							${__("{0} covered", [covered_entries.length])}
-						</span>
-					</label>
-					${covered_html}
-				</div>
-			`;
-		})
-		.join("");
-
-	const mode_banner = plan.is_full_coverage
-		? `<div class="alert alert-success py-2 px-3 mb-2" style="font-size:12px;">
-				${__("Full coverage — existing Stock Entry <b>{0}</b> will be used (no split).", [
-					frappe.utils.escape_html(frm.doc.name),
-				])}
-			</div>`
-		: `<div class="alert alert-warning py-2 px-3 mb-2" style="font-size:12px;">
-				${__(
-					"Partial / warehouse-filtered coverage — will split <b>{0}</b> covered row(s) into a new Draft Stock Entry (<b>{1}</b> remaining in <b>{2}</b>).",
-					[plan.split_count, plan.remaining_count, frappe.utils.escape_html(frm.doc.name)]
-				)}
-			</div>`;
-
-	return `
-		<div class="usc-confirm-summary" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-radius:8px;background:var(--subtle-fg);margin-bottom:10px;">
-			<div>
-				<div style="font-weight:600;">
-					${__("Total items covered: {0} / {1} row(s)", [plan.split_count, total_rows])}
-				</div>
-				<small class="text-muted">
-					${__("Unique item codes covered: {0} / {1} • Action: {2}", [
-						unique_covered_count,
-						unique_total_count,
-						frappe.utils.escape_html(label),
-					])}
-				</small>
-			</div>
-			<span class="badge ${plan.is_full_coverage ? "badge-success" : "badge-warning"}">
-				${plan.is_full_coverage ? __("No Split") : __("Split")}
-			</span>
-		</div>
-		${mode_banner}
-		<div class="usc-confirm-host-list">${host_cards}</div>
-	`;
-}
-
-function open_confirm_dispatch_dialog(frm, hosts, host_map, initial_hosts, label, action, on_confirm) {
-	let active_hosts = [...initial_hosts];
-
-	const confirm_dialog = new frappe.ui.Dialog({
-		title: __("Confirm {0} RPC", [label]),
-		size: "large",
-		fields: [
-			{
-				fieldname: "confirm_body",
-				fieldtype: "HTML",
-				options: render_confirm_dispatch_html(
-					frm,
-					hosts,
-					host_map,
-					active_hosts,
-					label,
-					action
-				),
-			},
-		],
-		primary_action_label: compute_dispatch_plan(frm, hosts, host_map, active_hosts, action)
-			.is_full_coverage
-			? __("Send {0} RPC", [label])
-			: __("Split & Send {0}", [label]),
-		async primary_action() {
-			const plan = compute_dispatch_plan(frm, hosts, host_map, active_hosts, action);
-			if (!plan.host_payloads.length) {
-				frappe.msgprint(
-					__(
-						"Select at least one USC Sorter Host with warehouse-matched covered items before sending."
-					)
-				);
-				return;
-			}
-			confirm_dialog.hide();
-			await on_confirm(plan);
-		},
-	});
-
-	const refresh_confirm_ui = () => {
-		const plan = compute_dispatch_plan(frm, hosts, host_map, active_hosts, action);
-		confirm_dialog
-			.get_field("confirm_body")
-			.$wrapper.html(
-				render_confirm_dispatch_html(frm, hosts, host_map, active_hosts, label, action)
-			);
-		confirm_dialog.set_primary_action_label(
-			plan.is_full_coverage ? __("Send {0} RPC", [label]) : __("Split & Send {0}", [label])
-		);
-		confirm_dialog.get_primary_btn().prop("disabled", plan.host_payloads.length === 0);
-	};
-
-	confirm_dialog.$wrapper.on("change", ".usc-confirm-host-checkbox", function () {
-		const val = $(this).val();
-		const checked = $(this).is(":checked");
-		if (checked) {
-			if (!active_hosts.includes(val)) {
-				active_hosts.push(val);
-			}
-		} else {
-			active_hosts = active_hosts.filter((h) => h !== val);
-		}
-		refresh_confirm_ui();
-	});
-
-	confirm_dialog.show();
 }
 
 function stop_stock_entry_poll_fallback(frm) {
@@ -665,7 +526,7 @@ frappe.ui.form.on("Stock Entry", {
 						{
 							fieldname: "host_list_html",
 							fieldtype: "HTML",
-							options: render_host_checklist_html(hosts, default_host),
+							options: render_host_checklist_html(frm, hosts, host_map, default_host, action),
 						},
 					],
 					primary_action_label: __("Review & Confirm"),
@@ -677,21 +538,13 @@ frappe.ui.form.on("Stock Entry", {
 
 						if (!selected_hosts.length) {
 							frappe.msgprint(
-								__("Select at least one USC Sorter Host before sending {0}.", [
-									label,
-								])
+								__("Select at least one USC Sorter Host before sending {0}.", [label])
 							);
 							return;
 						}
 
-						const preview_plan = compute_dispatch_plan(
-							frm,
-							hosts,
-							host_map,
-							selected_hosts,
-							action
-						);
-						if (!preview_plan.host_payloads.length) {
+						const plan = compute_dispatch_plan(frm, hosts, host_map, selected_hosts, action);
+						if (!plan.host_payloads.length) {
 							frappe.msgprint(
 								__(
 									"None of the selected hosts have any warehouse-matched container UDIDs for this Stock Entry's items."
@@ -702,195 +555,233 @@ frappe.ui.form.on("Stock Entry", {
 
 						dialog.hide();
 
-						open_confirm_dispatch_dialog(
-							frm,
-							hosts,
-							host_map,
-							selected_hosts,
-							label,
-							action,
-							async (plan) => {
-								if (plan.skipped_hosts.length) {
-									frappe.show_alert({
-										message: __(
-											"Skipped host(s) with no warehouse-matched UDIDs: {0}",
-											[plan.skipped_hosts.map((x) => x.host_name).join(", ")]
-										),
-										indicator: "orange",
-									});
-								}
+						(async () => {
+							if (plan.skipped_hosts.length) {
+								frappe.show_alert({
+									message: __(
+										"Skipped host(s) with no warehouse-matched UDIDs: {0}",
+										[plan.skipped_hosts.map((x) => x.host_name).join(", ")]
+									),
+									indicator: "orange",
+								});
+							}
 
-								const hosts_with_ignored = plan.host_payloads.filter(
-									(h) => h.ignored_items.length
-								);
-								if (hosts_with_ignored.length) {
-									frappe.show_alert({
-										message: __(
-											"Ignored items without UDID during partial dispatch: {0}",
-											[
-												hosts_with_ignored
-													.map(
-														(h) =>
-															`${h.host_name} (${h.ignored_items.join(", ")})`
-													)
-													.join("; "),
-											]
-										),
-										indicator: "blue",
-									});
-								}
+							const hosts_with_ignored = plan.host_payloads.filter(
+								(h) => h.ignored_items.length
+							);
+							if (hosts_with_ignored.length) {
+								frappe.show_alert({
+									message: __(
+										"Ignored items without UDID during partial dispatch: {0}",
+										[
+											hosts_with_ignored
+												.map(
+													(h) =>
+														`${h.host_name} (${h.ignored_items.join(", ")})`
+												)
+												.join("; "),
+										]
+									),
+									indicator: "blue",
+								});
+							}
 
-								frappe.dom.freeze(
-									plan.is_full_coverage
-										? __("Sending {0} RPC...", [label])
-										: __("Splitting Stock Entry and sending {0} RPC...", [label])
-								);
+							frappe.dom.freeze(
+								plan.is_full_coverage
+									? __("Sending {0} RPC...", [label])
+									: __("Splitting Stock Entry and sending {0} RPC...", [label])
+							);
 
-								const results = [];
-								let split_stock_entry = null;
-								let split_failed = false;
+							const results = [];
+							let split_stock_entry = null;
+							let split_failed = false;
 
-								try {
-									for (let i = 0; i < plan.host_payloads.length; i++) {
-										const hp = plan.host_payloads[i];
-										const is_first = i === 0;
-										const target_se =
-											!is_first && split_stock_entry
-												? split_stock_entry
-												: frm.doc.name;
+							try {
+								for (let i = 0; i < plan.host_payloads.length; i++) {
+									const hp = plan.host_payloads[i];
+									const is_first = i === 0;
+									const target_se =
+										!is_first && split_stock_entry ? split_stock_entry : frm.doc.name;
 
-										const params = {
-											stock_entry: target_se,
-											action,
-											host_warehouse: host_map[hp.host_name]?.warehouse || "",
-											list: is_first ? plan.combined_list : hp.list,
-										};
+									const params = {
+										stock_entry: target_se,
+										action,
+										host_warehouse: host_map[hp.host_name]?.warehouse || "",
+										list: is_first ? plan.combined_list : hp.list,
+									};
 
-										try {
-											const r = await frappe.call({
-												method: "usc_sorter_manager.api.send_sorter_rpc",
-												args: {
-													host_name: hp.host_name,
-													method: action,
-													params: JSON.stringify(params),
-													auto_split: !plan.is_full_coverage && is_first ? 1 : 0,
-												},
-											});
-											const msg = r && r.message;
-											if (is_first && msg && msg.split_stock_entry) {
-												split_stock_entry = msg.split_stock_entry;
-											}
-											results.push({
+									try {
+										const r = await frappe.call({
+											method: "usc_sorter_manager.api.send_sorter_rpc",
+											args: {
 												host_name: hp.host_name,
-												ok: true,
-												message: msg,
-											});
-										} catch (err) {
-											const recovered_split =
-												extract_split_entry_from_error(err);
-											if (is_first && recovered_split) {
-												split_stock_entry = recovered_split;
-											}
-											if (is_first) {
-												split_failed = true;
-											}
-											results.push({
-												host_name: hp.host_name,
-												ok: false,
-												error: (err && err.message) || __("RPC failed"),
-											});
-											if (is_first) {
-												break;
-											}
+												method: action,
+												params: JSON.stringify(params),
+												auto_split: !plan.is_full_coverage && is_first ? 1 : 0,
+											},
+										});
+										const msg = r && r.message;
+										if (is_first && msg && msg.split_stock_entry) {
+											split_stock_entry = msg.split_stock_entry;
+										}
+										results.push({
+											host_name: hp.host_name,
+											ok: true,
+											message: msg,
+										});
+									} catch (err) {
+										const recovered_split = extract_split_entry_from_error(err);
+										if (is_first && recovered_split) {
+											split_stock_entry = recovered_split;
+										}
+										if (is_first) {
+											split_failed = true;
+										}
+										results.push({
+											host_name: hp.host_name,
+											ok: false,
+											error: (err && err.message) || __("RPC failed"),
+										});
+										if (is_first) {
+											break;
 										}
 									}
-								} finally {
-									frappe.dom.unfreeze();
 								}
-
-								const sent = results.filter(
-									(x) => x.ok && x.message?.status === "sent"
-								);
-								const queued = results.filter(
-									(x) => x.ok && x.message?.status === "queued"
-								);
-								const failed = results.filter(
-									(x) =>
-										!x.ok ||
-										!["sent", "queued"].includes(x.message?.status)
-								);
-
-								if (sent.length) {
-									frappe.show_alert({
-										message: plan.is_full_coverage
-											? __("{0} RPC sent to {1}", [
-													label,
-													sent.map((x) => x.host_name).join(", "),
-											  ])
-											: __("Split into {0}; {1} RPC sent to {2}", [
-													split_stock_entry || frm.doc.name,
-													label,
-													sent.map((x) => x.host_name).join(", "),
-											  ]),
-										indicator: "green",
-									});
-								}
-								if (queued.length) {
-									frappe.show_alert({
-										message: plan.is_full_coverage
-											? __("{0} RPC queued for {1}", [
-													label,
-													queued.map((x) => x.host_name).join(", "),
-											  ])
-											: __("Split into {0}; {1} RPC queued for {2}", [
-													split_stock_entry || frm.doc.name,
-													label,
-													queued.map((x) => x.host_name).join(", "),
-											  ]),
-										indicator: "orange",
-									});
-								}
-								if (failed.length) {
-									frappe.msgprint({
-										title: plan.is_full_coverage
-											? __("RPC Failed")
-											: split_failed
-											? __("Split / RPC Failed")
-											: __("Split Created, Some RPCs Failed"),
-										message: failed
-											.map(
-												(x) =>
-													`<b>${frappe.utils.escape_html(
-														x.host_name
-													)}</b>: ${frappe.utils.escape_html(
-														x.error ||
-															JSON.stringify(x.message || {})
-													)}`
-											)
-											.join("<br>"),
-										indicator: "red",
-									});
-								}
-
-								if (split_stock_entry && split_stock_entry !== frm.doc.name) {
-									frappe.set_route("Form", "Stock Entry", split_stock_entry);
-								} else {
-									frm.reload_doc();
-								}
+							} finally {
+								frappe.dom.unfreeze();
 							}
-						);
+
+							const sent = results.filter((x) => x.ok && x.message?.status === "sent");
+							const queued = results.filter((x) => x.ok && x.message?.status === "queued");
+							const failed = results.filter(
+								(x) => !x.ok || !["sent", "queued"].includes(x.message?.status)
+							);
+
+							if (sent.length) {
+								frappe.show_alert({
+									message: plan.is_full_coverage
+										? __("{0} RPC sent to {1}", [
+												label,
+												sent.map((x) => x.host_name).join(", "),
+										])
+										: __("Split into {0}; {1} RPC sent to {2}", [
+												split_stock_entry || frm.doc.name,
+												label,
+												sent.map((x) => x.host_name).join(", "),
+										]),
+									indicator: "green",
+								});
+							}
+							if (queued.length) {
+								frappe.show_alert({
+									message: plan.is_full_coverage
+										? __("{0} RPC queued for {1}", [
+												label,
+												queued.map((x) => x.host_name).join(", "),
+										])
+										: __("Split into {0}; {1} RPC queued for {2}", [
+												split_stock_entry || frm.doc.name,
+												label,
+												queued.map((x) => x.host_name).join(", "),
+										]),
+									indicator: "orange",
+								});
+							}
+							if (failed.length) {
+								frappe.msgprint({
+									title: plan.is_full_coverage
+										? __("RPC Failed")
+										: split_failed
+										? __("Split / RPC Failed")
+										: __("Split Created, Some RPCs Failed"),
+									message: failed
+										.map(
+											(x) =>
+												`<b>${frappe.utils.escape_html(
+													x.host_name
+												)}</b>: ${frappe.utils.escape_html(
+													x.error || JSON.stringify(x.message || {})
+												)}`
+										)
+										.join("<br>"),
+									indicator: "red",
+								});
+							}
+
+							if (split_stock_entry && split_stock_entry !== frm.doc.name) {
+								frappe.set_route("Form", "Stock Entry", split_stock_entry);
+							} else {
+								frm.reload_doc();
+							}
+						})();
 					},
 				});
 
+				const sync_dialog_live_state = () => {
+					const selected_hosts = [];
+					dialog.$wrapper.find(".usc-host-checkbox").each(function () {
+						const is_checked = $(this).is(":checked");
+						const h_name = $(this).val();
+						if (is_checked) {
+							selected_hosts.push(h_name);
+						}
+						dialog.$wrapper
+							.find(
+								`.usc-host-pick-card[data-host="${frappe.utils.escape_html(
+									h_name
+								)}"] .usc-host-detail-drawer`
+							)
+							.toggle(is_checked);
+					});
+
+					const plan = compute_dispatch_plan(frm, hosts, host_map, selected_hosts, action);
+					const total_rows = plan.rows.length;
+					const has_coverage = selected_hosts.length > 0 && plan.host_payloads.length > 0 && plan.split_count > 0;
+
+					dialog.$wrapper
+						.find(".usc-live-summary-text")
+						.text(__("Total items covered: {0} / {1} row(s)", [plan.split_count, total_rows]));
+
+					const $badge = dialog.$wrapper.find(".usc-live-mode-badge");
+					$badge
+						.removeClass("badge-success badge-warning badge-secondary")
+						.addClass(
+							!has_coverage
+								? "badge-secondary"
+								: plan.is_full_coverage
+								? "badge-success"
+								: "badge-warning"
+						)
+						.text(
+							!has_coverage
+								? __("None Selected")
+								: plan.is_full_coverage
+								? __("No Split")
+								: __("Split")
+						);
+
+					const next_primary_label = !has_coverage
+						? __("Send {0} RPC", [label])
+						: plan.is_full_coverage
+						? __("Send {0} RPC", [label])
+						: __("Split & Send {0}", [label]);
+
+					dialog.get_primary_btn().text(next_primary_label).prop("disabled", !has_coverage);
+				};
+
+				dialog.$wrapper.on("change", ".usc-host-checkbox", sync_dialog_live_state);
 				dialog.$wrapper.on("click", ".usc-select-all", (e) => {
 					e.preventDefault();
 					dialog.$wrapper.find(".usc-host-checkbox").prop("checked", true);
+					sync_dialog_live_state();
 				});
 				dialog.$wrapper.on("click", ".usc-clear-all", (e) => {
 					e.preventDefault();
 					dialog.$wrapper.find(".usc-host-checkbox").prop("checked", false);
+					sync_dialog_live_state();
 				});
 
+				sync_dialog_live_state();
 				dialog.show();
 			},
 			group
