@@ -42,6 +42,7 @@ USC_SORTER_HOST = {
 			"fieldtype": "Select",
 			"options": "Pending Registration\nOnline\nOffline\nDisabled",
 			"default": "Pending Registration",
+			"read_only": 1,
 			"in_list_view": 1,
 			"in_standard_filter": 1,
 		},
@@ -53,8 +54,6 @@ USC_SORTER_HOST = {
 			"in_list_view": 1,
 			"in_standard_filter": 1,
 		},
-		# Connection info (written by the device API)
-		{"fieldname": "connection_section", "label": "Connection", "fieldtype": "Section Break"},
 		{
 			"fieldname": "last_seen",
 			"label": "Last Seen",

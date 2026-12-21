@@ -8,6 +8,10 @@ import requests
 from frappe import _
 from frappe.utils import now_datetime
 
+# Registry array mapping 5th-8th hex chars from MSB -> container chip/type label
+CONTAINER_TYPE_REGISTRY = {
+	"0085": "ATtiny85",
+}
 
 def get_sorter_settings():
     doc = frappe.get_single("USC Sorter Settings")
@@ -183,10 +187,10 @@ def _upsert_container(udid, host_name, seen_at, warehouse=None):
 	elif doc.meta.has_field("warehouse") and not doc.current_host:
 		doc.warehouse = None
 
-	doc.label = build_container_label(udid)
 	doc.last_seen = seen_at
 
 	if created:
+		doc.label = build_container_label(udid)
 		doc.insert()
 	else:
 		doc.save()
@@ -854,7 +858,6 @@ def _apply_associated_list(items_list):
 			doc.udid = udid
 
 		doc.item_code = item_code
-		doc.label = build_container_label(udid)
 		doc.last_seen = seen_at
 		doc.save()
 		applied.append({"udid": udid, "item_code": item_code})
@@ -1018,17 +1021,37 @@ def _get_host_association_list(host_name):
 	return assoc
 
 
+SHARED_SYNC_ALLOWED_STATUSES = ("Online", "Offline")
+
+
 def sync_association_to_tb_shared_attributes(host_name, previous_host=None):
-	"""Push current associations to host_name, and refresh previous_host if a container moved."""
+	"""Push current associations to Online/Offline hosts, omitting Pending/Disabled."""
 	hosts_to_sync = []
 	for h in (host_name, previous_host):
 		if h and h not in hosts_to_sync:
 			hosts_to_sync.append(h)
 
 	results = {}
-	tb_url, headers = _tb_client_config()
+	tb_url = None
+	headers = None
 
 	for target_host in hosts_to_sync:
+		if not frappe.db.exists("USC Sorter Host", target_host):
+			results[target_host] = {"skipped": True, "reason": "not_found"}
+			continue
+
+		host_status = (frappe.db.get_value("USC Sorter Host", target_host, "status") or "").strip()
+		if host_status not in SHARED_SYNC_ALLOWED_STATUSES:
+			results[target_host] = {
+				"skipped": True,
+				"reason": "status_not_allowed",
+				"status": host_status,
+			}
+			continue
+
+		if tb_url is None or headers is None:
+			tb_url, headers = _tb_client_config()
+
 		device_name = _resolve_tb_device_name(target_host)
 		tb_device_id = _lookup_tb_device_id(tb_url, headers, device_name)
 		association = _get_host_association_list(target_host)
@@ -1049,6 +1072,7 @@ def sync_association_to_tb_shared_attributes(host_name, previous_host=None):
 		results[target_host] = {
 			"device_name": device_name,
 			"tb_device_id": tb_device_id,
+			"status": host_status,
 			"count": len(association),
 		}
 
@@ -1566,12 +1590,6 @@ def get_hosts_for_stock_entry_rpc(warehouses=None, item_codes=None):
 	)
 	return result
 
-# Registry array mapping 5th-8th hex chars from MSB -> container chip/type label
-CONTAINER_TYPE_REGISTRY = {
-	"0085": "ATtiny85",
-}
-
-
 def build_container_label(udid: str) -> str:
 	raw = (udid or "").strip()
 	if not raw:
@@ -1587,3 +1605,98 @@ def build_container_label(udid: str) -> str:
 	suffix = suffix.upper()
 
 	return f"{chip_type} {suffix}".strip()
+
+def sync_container_association_on_update(doc, method=None):
+	"""Sync ThingsBoard shared attributes when a USC Container's item_code or host changes."""
+	prev = doc.get_doc_before_save()
+	prev_host = (prev.current_host or "").strip() if prev else None
+	curr_host = (doc.current_host or "").strip() or None
+
+	item_changed = not prev or (prev.item_code or "").strip() != (doc.item_code or "").strip()
+	disabled_changed = (
+		not prev
+		or bool(getattr(prev, "disabled", 0)) != bool(getattr(doc, "disabled", 0))
+	)
+	host_changed = prev_host != curr_host
+
+	if not (item_changed or disabled_changed or host_changed):
+		return
+
+	hosts_to_sync = []
+	for h in (curr_host, prev_host):
+		if h and h not in hosts_to_sync:
+			hosts_to_sync.append(h)
+
+	if not hosts_to_sync:
+		return
+
+	def _push_after_commit():
+		for host_name in hosts_to_sync:
+			try:
+				sync_association_to_tb_shared_attributes(host_name)
+			except Exception:
+				frappe.log_error(
+					title="USC Container Shared Attribute Sync Error",
+					message=frappe.get_traceback(),
+				)
+
+	frappe.db.after_commit.add(_push_after_commit)
+
+def _sync_hosts_for_item_codes(item_codes):
+	codes = [str(c).strip() for c in (item_codes or []) if str(c).strip()]
+	if not codes or not frappe.db.exists("DocType", "USC Container"):
+		return
+
+	rows = frappe.get_all(
+		"USC Container",
+		filters={
+			"item_code": ["in", codes],
+			"disabled": 0,
+			"current_host": ["is", "set"],
+		},
+		fields=["current_host"],
+		distinct=True,
+	)
+	hosts = []
+	for r in rows:
+		host_name = (r.get("current_host") or "").strip()
+		if host_name and host_name not in hosts:
+			hosts.append(host_name)
+
+	if not hosts:
+		return
+
+	def _push_after_commit():
+		for host_name in hosts:
+			try:
+				sync_association_to_tb_shared_attributes(host_name)
+			except Exception:
+				frappe.log_error(
+					title="USC Item Shared Attribute Sync Error",
+					message=frappe.get_traceback(),
+				)
+
+	frappe.db.after_commit.add(_push_after_commit)
+
+
+def sync_item_association_on_update(doc, method=None):
+	"""Sync ThingsBoard shared attributes for hosts holding containers of this Item."""
+	prev = doc.get_doc_before_save()
+	if not prev:
+		return
+
+	watched_fields = ("item_name", "disabled")
+	changed = any(
+		getattr(prev, f, None) != getattr(doc, f, None)
+		for f in watched_fields
+		if doc.meta.has_field(f)
+	)
+	if not changed:
+		return
+
+	_sync_hosts_for_item_codes([doc.name])
+
+
+def sync_item_association_on_rename(doc, method=None, old_name=None, new_name=None, merge=False):
+	"""Refresh shared attributes when an Item code is renamed/merged."""
+	_sync_hosts_for_item_codes([old_name or doc.name, new_name or doc.name])

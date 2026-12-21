@@ -49,10 +49,16 @@ app_include_js = [
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-# doctype_js = {"USC Sorter Settings": "public/js/usc_sorter_settings.js"}
+doctype_js = {
+	"USC Sorter Settings": "public/js/usc_sorter_settings.js",
+	"USC Sorter Host": "/public/js/usc_sorter_host.js",
+	"USC Sorter Container": "/public/js/usc_sorter_container_list.js",
+	"Item": "/public/js/item_list.js",
+	"Stock Entry": "/public/js/stock_entry.js",
+}
 doctype_list_js = {
 	"Item" : "public/js/item_list.js",
-	"Stock Entry": "public/js/stock_entry.js"
+	"USC Sorter Host": "/public/js/usc_sorter_host_list.js",
 }
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -161,9 +167,15 @@ after_migrate = "usc_sorter_manager.setup.after_migrate"
 doc_events = {
 	"USC Sorter Host": {
 		"on_update": "usc_sorter_manager.api.sync_host_warehouse_to_workstation_and_container",
-	}
+	},
+	"USC Container": {
+		"on_update": "usc_sorter_manager.api.sync_container_association_on_update",
+	},
+	"Item": {
+		"on_update": "usc_sorter_manager.api.sync_item_association_on_update",
+		"after_rename": "usc_sorter_manager.api.sync_item_association_on_rename",
+	},
 }
-# commented due to it only for CRUD Events
 
 # Scheduled Tasks
 # ---------------

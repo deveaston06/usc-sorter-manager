@@ -37,6 +37,8 @@ frappe.pages["device-claim"].on_page_load = function (wrapper) {
 	});
 
 	form.make();
+	wrapper._claim_form = form;
+	wrapper._claim_banner = $box.find("#claim-status-banner");
 
 	let redirect_timer = null;
 
@@ -54,8 +56,8 @@ frappe.pages["device-claim"].on_page_load = function (wrapper) {
 		const device_name = values.device_name.trim();
 		const secret_code = values.secret_code.trim();
 
-		page.set_primary_action_label ? page.set_primary_action_label("Claiming...") : null;
-		$("#claim-status-banner").html(
+		page.btn_primary.text("Claiming...");
+		wrapper._claim_banner.html(
 			`<div class="alert alert-info">Verifying claim code with ThingsBoard Cloud...</div>`
 		);
 
@@ -72,7 +74,7 @@ frappe.pages["device-claim"].on_page_load = function (wrapper) {
 				}
 
 				const host_doc_name = msg.host || msg.host_name || device_name;
-				$("#claim-status-banner").html(
+				wrapper._claim_banner.html(
 					`<div class="alert alert-success">
 						${frappe.utils.escape_html(msg.message || __("Host claimed successfully."))}
 						<div class="small text-muted mt-1">
@@ -88,10 +90,37 @@ frappe.pages["device-claim"].on_page_load = function (wrapper) {
 				}, 1000);
 			},
 			error: function () {
-				$("#claim-status-banner").html(
+				page.btn_primary.text("Claim Device");
+				wrapper._claim_banner.html(
 					`<div class="alert alert-danger">Claim failed. Check the code, device name, and claim window.</div>`
 				);
 			},
 		});
 	});
+};
+
+frappe.pages["device-claim"].on_page_show = function (wrapper) {
+	const form = wrapper._claim_form;
+	if (!form) {
+		return;
+	}
+
+	// Reset button and banner when returning to this page
+	if (wrapper.page && wrapper.page.btn_primary) {
+		wrapper.page.btn_primary.text("Claim Device");
+	}
+	if (wrapper._claim_banner) {
+		wrapper._claim_banner.empty();
+	}
+
+	if (frappe.route_options && frappe.route_options.device_name) {
+		const device_name = frappe.route_options.device_name;
+		delete frappe.route_options.device_name;
+		form.set_value("device_name", device_name);
+		form.set_value("secret_code", "");
+		const secret_field = form.get_field("secret_code");
+		if (secret_field && secret_field.$input) {
+			secret_field.$input.focus();
+		}
+	}
 };
